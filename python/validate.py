@@ -132,6 +132,22 @@ def binary_checks(directory, m):
         assert (magnitude >= 0).all()
     side = m["contours"]["side"]
     load(m["contours"]["file"], (2, side, side))
+    contours = m["samplingContours"]
+    values = load(contours["file"], (contours["length"],))
+    assert len(contours["frames"]) == len(m["displayFrames"])
+    offset = 0
+    for step, frame in zip(m["displayFrames"], contours["frames"]):
+        if m["noise"][step] == 0:
+            assert frame is None
+            continue
+        assert frame["offset"] == offset
+        end = offset + 2 * frame["side"]**2
+        cells = values[offset:end].reshape(2, -1)
+        for density, levels in zip(cells, frame["levels"]):
+            assert np.min(density) >= 0 and 0 < levels[2] <= levels[1] <= levels[0] <= np.max(density)
+        near(frame["mass"], 1, 0.002)
+        offset = end
+    assert offset == len(values)
     print("Static binaries: shape, finite values, common initialization and zero residual assets passed")
 
 

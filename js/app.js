@@ -1,6 +1,6 @@
 import {makeScoreQuery} from './math.js';
 import {arrow, chart, cleanContours, clip, colorbar, drawTrees, fieldColors,
-  grid, heatmap, marker, number, surface} from './plots.js';
+  grid, heatmap, marker, number, samplingViews, surface} from './plots.js';
 
 const $ = id => document.getElementById(id);
 const all = selector => [...document.querySelectorAll(selector)];
@@ -47,6 +47,8 @@ const plotsBySection = {
   consistency: [$('magnitude'), $('residual')],
 };
 let manifest, query, trees, selection, pending = 0, activePlotFrame = -1;
+const samplingShapes = [];
+let samplingDensities;
 let compareRequested = false;
 let scoreCache = [], resizeRequest, playbackRequest, sampleBounds;
 
@@ -73,6 +75,10 @@ function updateControls() {
   pressed('[data-w]', state.w, 'w');
   pressed('[data-class]', state.target, 'class');
   $('guided-label').textContent = `w = ${state.w}`;
+  $('guided-title').textContent = state.w === 0 ? 'Unconditional flow'
+    : state.w === 1 ? 'Conditional flow' : 'CFG flow';
+  $('guided-subtitle').textContent = state.w === 1 ? 'Same exact conditional score'
+    : state.w === 0 ? 'Unconditional score · shared start' : 'Extrapolated score · shared start';
   const i = closest(manifest.displayFrames, state.step);
   const j = closest(manifest.comparisonFrames, state.step);
   $('sampling-frame').value = i;
@@ -127,11 +133,15 @@ async function loadSelection() {
     'difference-color', 'magnitude-color', 'residual-color']) $(id).replaceChildren();
   $('js-value').value = $('fp-value').value = '—';
 
-  const sampler = Promise.all([binary(baseline.trajectory, length), binary(chosen.trajectory, length)])
-    .then(trajectories => {
+  const contours = manifest.samplingContours;
+  const sampler = Promise.all([binary(baseline.trajectory, length), binary(chosen.trajectory, length),
+    samplingDensities ?? binary(contours.file, contours.length)])
+    .then(([reference, guided, densities]) => {
       if (ticket !== pending) return;
+      const trajectories = [reference, guided];
+      samplingDensities = densities;
       ready.trajectories = trajectories;
-      sampleBounds = samplingBounds();
+      sampleBounds = samplingViews(trajectories, manifest.particles, manifest.displayFrames.length);
       status('sampling', '', false);
       renderSampling();
     }).catch(error => {
@@ -144,13 +154,6 @@ async function loadSelection() {
 function positions(values, frame, index) {
   const start = (frame * manifest.particles + index) * 2;
   return [values[start], values[start + 1]];
-}
-
-function samplingBounds() {
-  // Across the baseline and all presets, use the same pair of limits at a given step.
-  // Noise-based auto zoom trades off initial cloud coverage with the clean branch geometry.
-  return {full: Math.max(manifest.contours.bound, manifest.noise[0] * 3.25),
-    auto: manifest.displayFrames.map(step => manifest.contours.bound + 2.65 * manifest.noise[step])};
 }
 
 function arrowRows(frame, sigma, trajectories) {
@@ -191,17 +194,27 @@ function renderSampling() {
   const trajectories = selection.trajectories;
   const frame = closest(manifest.displayFrames, state.step);
   const sigma = manifest.noise[manifest.displayFrames[frame]];
-  const bound = state.autoZoom ? sampleBounds.auto[frame] : sampleBounds.full;
+  const view = state.autoZoom ? sampleBounds.auto[frame] : sampleBounds.full;
+  const frameMeta = manifest.samplingContours.frames[frame];
+  let shapes = trees;
+  if (frameMeta) {
+    if (!samplingShapes[frame]) {
+      const {offset, side} = frameMeta;
+      const cells = samplingDensities.subarray(offset, offset + 2 * side ** 2);
+      samplingShapes[frame] = cleanContours(cells, frameMeta);
+    }
+    shapes = samplingShapes[frame];
+  }
   const arrows = state.overlays.size ? arrowRows(frame, sigma, trajectories) : [[], []];
   const fieldNames = [...state.overlays];
   const norms = arrows.flatMap(panel => panel.flatMap(p => fieldNames.map(field => Math.hypot(...p.fields[field]))));
   norms.sort((a, b) => a - b);
   const scale = 22 / Math.max(0.00001, norms[Math.floor(0.84 * norms.length)] ?? 1);
   canvases.forEach((canvas, panel) => {
-    const plot = surface(canvas, bound);
+    const plot = surface(canvas, view.bound, {square: true, center: view.center});
     samplePlots[panel] = plot;
     grid(plot);
-    drawTrees(plot, trees, manifest.contours, state.target);
+    drawTrees(plot, shapes, frameMeta ?? manifest.contours, state.target);
     const values = trajectories[panel];
     const {ctx, x, y} = plot;
     clip(plot);
@@ -242,7 +255,7 @@ function renderSampling() {
   const w = panel ? state.w : 1;
   const vectors = query(location, sigma, state.target, w);
   $('particle-heading').textContent = id === null ? 'Free probe' : `Particle ${id + 1}`;
-  $('particle-description').textContent = `${panel ? 'Guided' : 'Conditional'} panel · (x, y) = (${number(location[0])}, ${number(location[1])}) · w = ${w}. sCFG = sc + (${w - 1})G. ${sigma === 0 ? 'The reverse ODE has zero velocity at σ = 0.' : 'The raw score points along the reverse step. The same particle ID can occupy different positions across panels.'}`;
+  $('particle-description').textContent = `${panel ? $('guided-title').textContent : 'Conditional reference'} · (x, y) = (${number(location[0])}, ${number(location[1])}) · w = ${w}. sCFG = sc + (${w - 1})G. ${sigma === 0 ? 'The reverse ODE has zero velocity at σ = 0.' : 'The raw score points along the reverse step. The same particle ID can occupy different positions across panels.'}`;
   $('vectors').innerHTML = Object.entries(fieldColors).map(([field, color]) => {
     const [x, y] = vectors[field];
     const labels = {conditional: 'Conditional · sᶜ', unconditional: 'Unconditional · sᵤ',
@@ -270,7 +283,7 @@ function renderComparison(force = false) {
   const weightedView = state.residual === 'weighted';
 
   const displayMap = (id, fn, limit, signed, units, mask) => {
-    const plot = surface($(id), bound, true);
+    const plot = surface($(id), bound, {square: true});
     grid(plot);
     heatmap(plot, n, fn, limit, signed, mask, id === 'magnitude' || id === 'residual');
     colorbar($(id + '-color'), limit, signed, units);
@@ -322,7 +335,7 @@ function renderComparison(force = false) {
 }
 
 function renderHero() {
-  const plot = surface($('hero-plot'), manifest.contours.bound * 0.94, false, true);
+  const plot = surface($('hero-plot'), manifest.contours.bound * 0.94, {hero: true});
   grid(plot, false);
   drawTrees(plot, trees, manifest.contours, 'A', true);
 }

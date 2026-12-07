@@ -52,7 +52,7 @@
       <section id="sampling" aria-labelledby="sampling-title">
         <div class="section-intro">
           <h2 id="sampling-title">How does CFG work?</h2>
-          <p>Both panels begin with the same particles. Turn on the score vectors and watch guidance alter their paths through the same noise schedule.</p>
+          <p>The exact conditional score gives us a reference for the target class. Both panels start with the same class-conditioned noise so you can see where changing the score sends the particles.</p>
         </div>
 
         <div class="explorer" id="sampling-explorer" aria-busy="true">
@@ -71,12 +71,12 @@
           <p class="load-status" id="sampling-status" role="status">Loading sampling data…</p>
           <div class="sampler-plots paired">
             <figure class="plot-card">
-              <figcaption><div><strong>Conditional baseline</strong><small>Without extra guidance</small></div><span class="value-tag">w = 1</span></figcaption>
-              <canvas id="baseline" tabindex="0" aria-label="Conditional particle trajectories. Use left and right arrows to select a particle."></canvas>
+              <figcaption><div><strong>Exact-score reference</strong><small>True conditional flow</small></div><span class="value-tag">w = 1</span></figcaption>
+              <canvas id="baseline" tabindex="0" aria-label="Exact-score conditional reference trajectories. Use left and right arrows to select a particle."></canvas>
             </figure>
             <figure class="plot-card">
-              <figcaption><div><strong>Guided sampling</strong><small>Same initial particles</small></div><span class="value-tag accent" id="guided-label">w = 4</span></figcaption>
-              <canvas id="guided" tabindex="0" aria-label="Guided particle trajectories. Use left and right arrows to select a particle."></canvas>
+              <figcaption><div><strong id="guided-title">CFG flow</strong><small id="guided-subtitle">Extrapolated score · shared start</small></div><span class="value-tag accent" id="guided-label">w = 4</span></figcaption>
+              <canvas id="guided" tabindex="0" aria-label="Selected score flow trajectories. Use left and right arrows to select a particle."></canvas>
             </figure>
           </div>
           <div class="transport">
@@ -94,7 +94,7 @@
               <label><input type="checkbox" id="zoom" checked> Auto zoom</label>
             </div>
           </div>
-          <div class="figure-note">Orange contours mark the selected class. Click a particle or a point to inspect its score. Arrows share a display scale and show raw score directions. Their lengths are clipped at the upper display limit. Trail segments connect saved solver states.</div>
+          <div class="figure-note">Contours show the true class densities at the current noise level. Orange marks the target class. Auto zoom frames both panels together and the axes show original coordinates. Click a particle to inspect its score. Arrows share a capped display scale. Trails connect saved solver states.</div>
           <details class="inspector" id="particle-inspector" open>
             <summary>Score decomposition <span id="particle-heading"></span></summary>
             <div class="inspector-body">
@@ -108,7 +108,7 @@
         </div>
 
         <div class="method" id="method">
-          <div><h3>From scores to motion</h3><p>The score points up the log-density gradient. CFG adds a multiple of the class-posterior gradient to the unconditional score. At <i>w</i> = 0 the sampler is unconditional, at <i>w</i> = 1 it is conditional, and above 1 it extrapolates.</p></div>
+          <div><h3>What guidance changes</h3><p>With the exact score and class-conditioned start used here, <i>w</i> = 1 recovers the true conditional distribution in the continuous-time limit. At <i>w</i> = 0 the flow uses the unconditional score. Above 1, CFG extrapolates the score and can redistribute samples even in this exact model. In trained image generators, CFG often strengthens prompt adherence while using learned scores.</p></div>
           <div class="equations">
             <div data-tex="G_t=s_c-s_u,\qquad s_{\rm CFG}=s_u+wG_t=s_c+(w-1)G_t"></div>
             <div data-tex="\frac{dx}{d\sigma}=-\sigma s_{\rm CFG},\qquad t=\sigma^2"></div>

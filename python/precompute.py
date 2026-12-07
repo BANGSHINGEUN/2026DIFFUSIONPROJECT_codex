@@ -29,6 +29,39 @@ def binary(path, arrays):
         stream.write(np.asarray(arrays, dtype="<f4").tobytes(order="C"))
 
 
+def contour_levels(density):
+    ordered = np.sort(density)[::-1]
+    thresholds = np.searchsorted(np.cumsum(ordered), np.array([0.50, 0.80, 0.95]) * ordered.sum())
+    return ordered[thresholds].tolist()
+
+
+def sampling_contours(output, gmm, sigmas, tree_bound):
+    """Conditional densities at the saved sampling frames, with HDR contour levels."""
+    filename = "sampling-contours.f32.gz"
+    frames = []
+    length = 0
+    with gzip.open(output / filename, "wb", compresslevel=4) as stream:
+        for sigma in sigmas:
+            if sigma == 0:
+                frames.append(None)  # The clean frame uses the existing tree grid.
+                continue
+            side = 96 if sigma >= 0.07 else 160 if sigma >= 0.025 else 256
+            bound = tree_bound + 5 * sigma
+            points, step = grid(side, bound)
+            density = [np.exp(gmm.evaluate(c, points, sigma)[:, 0]) for c in (0, 1)]
+            levels = [contour_levels(values) for values in density]
+            mass = [float(values.sum() * step**2) for values in density]
+            frames.append({"side": side, "bound": bound, "levels": levels, "mass": mass,
+                           "offset": length})
+            for values, thresholds in zip(density, levels):
+                # This floor is far below the outermost contour. Dropping the remote
+                # tails improves compression without using the raster for metrics.
+                values[values < thresholds[-1] * 1e-4] = 0
+                stream.write(np.asarray(values, dtype="<f4").tobytes(order="C"))
+            length += 2 * side**2
+    return {"file": filename, "length": length, "frames": frames}
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--samples", type=int, default=10000)
@@ -57,17 +90,13 @@ def main():
     bounds = [float(geometry + 6.5 * np.sqrt(sigma**2 + max_variance)) for sigma in sigmas[comparisons]]
     tree_bound = float(geometry + 4 * np.sqrt(max_variance))
     contour_n = 256
-    contour_points, contour_step = grid(contour_n, tree_bound)
+    contour_points, _ = grid(contour_n, tree_bound)
     write_json(output / "gmm.json", export(classes))
     clean = np.array([np.exp(gmm.evaluate(label, contour_points, 0)[:, 0])
                       for label in range(2)])
     binary(output / "trees.f32.gz", clean)
-    contour_levels = []
-    for values in clean:
-        sorted_values = np.sort(values)[::-1]
-        index = np.searchsorted(np.cumsum(sorted_values * contour_step**2),
-                                np.array([0.50, 0.80, 0.95]) * sorted_values.sum() * contour_step**2)
-        contour_levels.append(sorted_values[index].tolist())
+    clean_levels = [contour_levels(values) for values in clean]
+    sampling = sampling_contours(output, gmm, sigmas[frames], tree_bound)
     datasets = {}
     common = {}
     for target, letter in enumerate("AB"):
@@ -185,7 +214,8 @@ def main():
         "comparisonFrames": comparisons.tolist(), "bounds": bounds, "grid": side, "jsBins": side // 3,
         "gridLayout": "Float32 little-endian C order, y ascending, cell centers, square centers at origin",
         "densityLayout": ["tilt density (smoothed)", "histogram density (smoothed)", "density-weighted FP residual (cell averaged)"],
-        "contours": {"side": contour_n, "bound": tree_bound, "levels": contour_levels, "file": "trees.f32.gz"},
+        "contours": {"side": contour_n, "bound": tree_bound, "levels": clean_levels, "file": "trees.f32.gz"},
+        "samplingContours": sampling,
         "particles": args.particles, "samples": args.samples, "displaySeed": DISPLAY_SEED,
         "baselineSeed": BASELINE_SEED,
         "initialization": {"display": "shared conditional GMM per class", "comparison": "matched tilt via rejection / direct at w=0,1"},

@@ -43,12 +43,35 @@ def run(url, executable):
         page.evaluate("window.scrollTo(0, 0)")
         assert page.locator(".katex").count() == 6
         expect(page.locator("#condition")).to_have_text("Nonzero residual detected")
+        expect(sampling.get_by_text("Exact-score reference", exact=True)).to_be_visible()
+        cover = page.evaluate("""async () => {
+          const [{samplingViews}, manifest] = await Promise.all([
+            import('./js/plots.js'), fetch('./data/manifest.json').then(r => r.json())
+          ]);
+          const load = async w => {
+            const response = await fetch('./data/' + manifest.datasets['A-' + w].trajectory);
+            const stream = response.body.pipeThrough(new DecompressionStream('gzip'));
+            return new Float32Array(await new Response(stream).arrayBuffer());
+          };
+          const panels = await Promise.all([load(1), load(4)]);
+          const count = manifest.particles, last = manifest.displayFrames.length - 1;
+          const views = samplingViews(panels, count, last + 1);
+          return [0, last].map(frame => {
+            const spans = [0, 1].map(axis => {
+              const xs = Array.from({length: count}, (_, i) => panels[0][2 * (frame * count + i) + axis]);
+              return d3.quantile(xs, 0.975) - d3.quantile(xs, 0.025);
+            });
+            return Math.max(...spans) / (2 * views.auto[frame].bound);
+          });
+        }""")
+        assert all(0.55 < v < 0.85 for v in cover) and abs(cover[0] - cover[1]) < 0.1, cover
         first = text("#particle-description")
         choose(sampling, "Unconditional")
         expect(sampling.get_by_role("button", name="Unconditional", exact=True)).to_have_attribute("aria-pressed", "true")
         assert text("#particle-description") == first
         choose(sampling, "w = 1")
         ready()
+        expect(page.locator("#guided-subtitle")).to_have_text("Same exact conditional score")
         before = text("#particle-description")
         page.locator("#guided").focus()
         page.keyboard.press("ArrowRight")
@@ -76,6 +99,7 @@ def run(url, executable):
         ready()
         choose(consistency, "w = 0")
         ready()
+        expect(page.locator("#guided-title")).to_have_text("Unconditional flow")
         expect(page.locator("#condition")).to_contain_text("R ≡ 0")
         for section in sections:
             expect(section.get_by_role("button", name="Class B")).to_have_attribute("aria-pressed", "true")

@@ -9,7 +9,7 @@ export function number(value) {
   return Math.abs(value) < 0.001 || Math.abs(value) >= 10000 ? value.toExponential(2) : INT.format(value);
 }
 
-export function surface(canvas, bound, square = false, hero = false) {
+export function surface(canvas, bound, {square = false, hero = false, center = [0, 0]} = {}) {
   const width = canvas.clientWidth, height = canvas.clientHeight;
   const ratio = Math.min(devicePixelRatio || 1, 2);
   const pixels = [Math.max(1, Math.round(width * ratio)), Math.max(1, Math.round(height * ratio))];
@@ -26,10 +26,36 @@ export function surface(canvas, bound, square = false, hero = false) {
   const region = square ? Math.min(w, h) : w;
   const left = (width - region) / 2, top = (height - 2 * bound * unit) / 2;
   const right = width - left, bottom = height - top;
-  const x = value => width / 2 + value * unit;
-  const y = value => height / 2 - value * unit;
-  const point = (px, py) => [(px - width / 2) / unit, (height / 2 - py) / unit];
-  return {ctx, x, y, point, unit, width, height, left, right, top, bottom, bound, hero};
+  const [cx, cy] = center;
+  const x = value => width / 2 + (value - cx) * unit;
+  const y = value => height / 2 - (value - cy) * unit;
+  const point = (px, py) => [cx + (px - width / 2) / unit, cy + (height / 2 - py) / unit];
+  return {ctx, x, y, point, unit, width, height, left, right, top, bottom, bound, hero, center};
+}
+
+export function samplingViews(trajectories, count, frames) {
+  // Fit the central particle extents from both panels in a single square view.
+  const axis = new Float32Array(count);
+  let maximum = 0;
+  const auto = Array.from({length: frames}, (_, frame) => {
+    const ranges = [0, 1].map(dimension => {
+      let low = Infinity, high = -Infinity;
+      for (const values of trajectories) {
+        const start = frame * count * 2 + dimension;
+        for (let i = 0; i < count; i++) axis[i] = values[start + 2 * i];
+        axis.sort();
+        low = Math.min(low, d3.quantileSorted(axis, 0.01));
+        high = Math.max(high, d3.quantileSorted(axis, 0.99));
+        maximum = Math.max(maximum, -axis[0], axis[count - 1]);
+      }
+      return [low, high];
+    });
+    return {
+      center: ranges.map(([low, high]) => (low + high) / 2),
+      bound: Math.max(...ranges.map(([low, high]) => high - low), 0.02) * 0.59,
+    };
+  });
+  return {auto, full: {center: [0, 0], bound: Math.max(0.02, maximum * 1.04)}};
 }
 
 export function clip(plot) {
@@ -41,13 +67,14 @@ export function clip(plot) {
 }
 
 export function grid(plot, labels = true) {
-  const {ctx, x, y, left, top, right, bottom, bound, hero} = plot;
+  const {ctx, x, y, left, top, right, bottom, bound, hero, center} = plot;
+  const [cx, cy] = center;
   const xBound = (right - left) / (2 * plot.unit);
   ctx.fillStyle = hero ? '#6e786a' : '#606d5e';
   ctx.font = '10px "DM Sans", sans-serif';
   ctx.textAlign = 'center';
   ctx.textBaseline = 'top';
-  for (const value of d3.ticks(-xBound, xBound, hero ? 18 : 6)) {
+  for (const value of d3.ticks(cx - xBound, cx + xBound, hero ? 18 : 6)) {
     ctx.strokeStyle = value === 0 ? '#bfc6b8' : '#e5e8dd';
     ctx.beginPath();
     ctx.moveTo(x(value), top);
@@ -57,7 +84,7 @@ export function grid(plot, labels = true) {
   }
   ctx.textAlign = 'right';
   ctx.textBaseline = 'middle';
-  for (const value of d3.ticks(-bound, bound, hero ? 15 : 5)) {
+  for (const value of d3.ticks(cy - bound, cy + bound, hero ? 15 : 5)) {
     ctx.strokeStyle = value === 0 ? '#bfc6b8' : '#e5e8dd';
     ctx.beginPath();
     ctx.moveTo(left, y(value));
