@@ -33,6 +33,9 @@ def run(url, executable):
         def choose(section, title):
             section.get_by_role("button", name=title, exact=True).click()
 
+        def strength(section, value):
+            section.locator("[data-strength]").fill(str(value))
+
         def text(id_):
             return page.locator(id_).inner_text()
 
@@ -43,7 +46,9 @@ def run(url, executable):
         page.evaluate("window.scrollTo(0, 0)")
         assert page.locator(".katex").count() == 6
         expect(page.locator("#condition")).to_have_text("Nonzero residual detected")
-        expect(sampling.get_by_text("Exact-score reference", exact=True)).to_be_visible()
+        expect(sampling.get_by_text("Exact conditional score · Gaussian start", exact=True)).to_be_visible()
+        expect(sampling.locator("[data-strength]")).to_have_attribute("min", "0")
+        expect(sampling.locator("[data-strength]")).to_have_attribute("max", "8")
         cover = page.evaluate("""async () => {
           const [{samplingViews}, manifest] = await Promise.all([
             import('./js/plots.js'), fetch('./data/manifest.json').then(r => r.json())
@@ -69,7 +74,10 @@ def run(url, executable):
         choose(sampling, "Unconditional")
         expect(sampling.get_by_role("button", name="Unconditional", exact=True)).to_have_attribute("aria-pressed", "true")
         assert text("#particle-description") == first
-        choose(sampling, "w = 1")
+        strength(sampling, 3)
+        ready()
+        expect(page.locator("#guided-label")).to_have_text("w = 3")
+        strength(sampling, 1)
         ready()
         expect(page.locator("#guided-subtitle")).to_have_text("Same exact conditional score")
         before = text("#particle-description")
@@ -85,9 +93,25 @@ def run(url, executable):
           return a.toDataURL() === b.toDataURL();
         }""")
         assert matching_panels, "Identical state produced different canvases at w=1"
+        page.evaluate("""() => {
+          const canvas = document.querySelector('#guided');
+          window.withTrajectories = canvas.getContext('2d').getImageData(0, 0, canvas.width, canvas.height).data;
+        }""")
+        page.get_by_label("Trajectories", exact=True).uncheck()
+        changed = page.locator("#guided").evaluate("""canvas => {
+          const pixels = canvas.getContext('2d').getImageData(0, 0, canvas.width, canvas.height).data;
+          let changed = 0;
+          for (let i = 0; i < pixels.length; i += 4) {
+            if (Math.abs(window.withTrajectories[i] - pixels[i]) > 20) changed++;
+          }
+          return changed;
+        }""")
+        assert changed > 250, f"Expected visible trajectories at the final frame, got {changed} px"
+        page.get_by_label("Trajectories", exact=True).check()
         expect(page.locator("#condition")).to_contain_text("R ≡ 0")
         expect(page.locator("#fp-value")).to_have_text("0")
         choose(sampling, "Reset")
+        assert "σ = 1" in text("#sampling-noise")
         assert "step 0/" in text("#sampling-noise")
         sample_slider = page.locator("#sampling-frame")
         choose(sampling, "Play sampling animation")
@@ -97,14 +121,14 @@ def run(url, executable):
         assert text("#particle-heading") == "Particle 2"
         choose(sampling, "Class B")
         ready()
-        choose(consistency, "w = 0")
+        strength(consistency, 0)
         ready()
         expect(page.locator("#guided-title")).to_have_text("Unconditional flow")
         expect(page.locator("#condition")).to_contain_text("R ≡ 0")
         for section in sections:
             expect(section.get_by_role("button", name="Class B")).to_have_attribute("aria-pressed", "true")
-            expect(section.get_by_role("button", name="w = 0", exact=True)).to_have_attribute("aria-pressed", "true")
-        choose(consistency, "w = 4")
+            expect(section.locator("[data-strength]")).to_have_value("0")
+        strength(consistency, 4)
         ready()
         slider = page.locator("#distribution-frame")
         slider.focus()
@@ -127,17 +151,17 @@ def run(url, executable):
         assert int(slider.input_value()) < 10
 
         # Rapid updates should leave fields and readouts keyed to the latest settings.
-        for w in (2, 8, 6):
-            choose(distribution, f"w = {w}")
+        for w in (3, 8, 7):
+            strength(distribution, w)
         ready()
-        expect(page.locator("#guided-label")).to_have_text("w = 6")
-        assert "w = 6" in text("#particle-description")
+        expect(page.locator("#guided-label")).to_have_text("w = 7")
+        assert "w = 7" in text("#particle-description")
         parity = page.evaluate("""async () => {
           const {makeScoreQuery} = await import('./js/math.js');
           const dataset = await (await fetch('./data/gmm.json')).json();
           const query = makeScoreQuery(dataset);
           return [[0, .05, 'A', [0, .03]], [1, .2, 'B', [.42, -.6]],
-                  [0, 5, 'A', [11, -8]]].map(([label, sigma, target, pt]) =>
+                  [0, 1, 'A', [2, -1.5]]].map(([label, sigma, target, pt]) =>
                     [label, sigma, pt, query(pt, sigma, target, 4)]);
         }""")
         gmm = Mixture(trees())

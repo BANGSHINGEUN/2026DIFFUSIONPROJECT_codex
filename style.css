@@ -84,6 +84,7 @@ h2{font:570 clamp(31px,4.15vw,55px)/1.05 var(--serif);color:var(--deep);letter-s
 .view-controls{gap:9px;white-space:nowrap}
 .view-controls label,.residual-tools label{font-size:11px;color:var(--muted);display:flex;align-items:center;gap:3px}
 .scrub{min-width:0;flex:1}
+.toolbar .strength-control{flex:0 1 205px;min-width:145px}
 .scrub>div{display:flex;justify-content:space-between;align-items:baseline;gap:6px}
 .scrub label{margin-bottom:0}
 .scrub output{color:var(--green);font-size:11px;font-weight:750;font-variant-numeric:tabular-nums}

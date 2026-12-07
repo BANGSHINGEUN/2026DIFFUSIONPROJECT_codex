@@ -11,10 +11,10 @@ import numpy as np
 from analysis import (direct, grid, grid_fields, histogram, js_distance, reduce_cells,
                       residual, smooth_display, tail_bound, target_fields)
 from dataset import UPSTREAM, export, trees
-from engine import Mixture, schedule, solve
+from engine import Mixture, RHO, SIGMA_MAX, SIGMA_MIN, schedule, solve
 
 ROOT = Path(__file__).resolve().parents[1]
-PRESETS = (0, 1, 2, 4, 6, 8)
+PRESETS = tuple(range(9))
 DISPLAY_SEED = 291
 MATCH_SEED = 1729
 BASELINE_SEED = 6801
@@ -77,7 +77,7 @@ def main():
     start = time.perf_counter()
     output = args.output.resolve()
     output.mkdir(parents=True, exist_ok=True)
-    cache = ROOT / ".cache" / f"assets-v1-d{args.depth}-s{args.steps}-n{args.samples}-p{args.particles}"
+    cache = ROOT / ".cache" / f"assets-v2-d{args.depth}-s{args.steps}-n{args.samples}-p{args.particles}"
     cache.mkdir(parents=True, exist_ok=True)
     classes = trees(args.depth)
     gmm = Mixture(classes, args.threads)
@@ -99,20 +99,20 @@ def main():
     sampling = sampling_contours(output, gmm, sigmas[frames], tree_bound)
     datasets = {}
     common = {}
+    initial = np.random.default_rng(DISPLAY_SEED).standard_normal((args.particles, 2))
+    saved = set(frames) | set(comparisons)
     for target, letter in enumerate("AB"):
-        for w in (4, 1, 0, 2, 6, 8):
+        for w in PRESETS:
             tag = f"{letter}-{w}"
             cached = cache / f"run-{tag}.npz"
             if not cached.exists():
                 stamp = time.perf_counter()
-                initial = gmm.sample(np.random.default_rng(DISPLAY_SEED + target),
-                                     args.particles, sigmas[0], target)
                 matched_seed = MATCH_SEED + 101 * target + w
                 matched, acceptance = gmm.matched(np.random.default_rng(matched_seed),
                                                   args.samples, sigmas[0], target, w)
                 display, stats = [], []
                 both = np.concatenate((initial, matched))
-                for i, x in solve(gmm, both, sigmas, target, w, set(frames) | set(comparisons)):
+                for i, x in solve(gmm, both, sigmas, target, w, saved):
                     if i in frames:
                         display.append(x[:args.particles])
                     if i in comparisons:
@@ -145,12 +145,13 @@ def main():
             factor = 3 if sigma < 0.12 else 2
         n = side * factor
         fields, step = grid_fields(gmm, sigma, n, bound)
-        _, display_step = grid(side, bound)
+        center_points, display_step = grid(side, bound)
+        center_fields = [gmm.evaluate(label, center_points, sigma) for label in (0, 1)]
         rng = np.random.default_rng(BASELINE_SEED + frame)
         for target, letter in enumerate("AB"):
             c, log_u, u, g = target_fields(fields, target)
-            center_points, _ = grid(side, bound)
-            c_center, u_center, _, g_center = gmm.fields(center_points, sigma, target)
+            c_center = center_fields[target]
+            u_center, _, g_center = gmm.combine(c_center, center_fields[1 - target])
             magnitude_center = np.sum(g_center*g_center, axis=1).reshape(side, side)
             stored_magnitude[letter].append(magnitude_center)
             scales = np.zeros(4)
@@ -218,8 +219,10 @@ def main():
         "samplingContours": sampling,
         "particles": args.particles, "samples": args.samples, "displaySeed": DISPLAY_SEED,
         "baselineSeed": BASELINE_SEED,
-        "initialization": {"display": "shared conditional GMM per class", "comparison": "matched tilt via rejection / direct at w=0,1"},
-        "solver": {"steps": args.steps, "method": "Heun with terminal Euler", "rho": 7, "sigmaMax": 5, "sigmaMin": 0.002},
+        "initialization": {"display": "shared standard normal", "displayVariance": 1.0,
+                           "comparison": "matched tilt via rejection / direct at w=0,1"},
+        "solver": {"steps": args.steps, "method": "Heun with terminal Euler", "rho": RHO,
+                   "sigmaMax": SIGMA_MAX, "sigmaMin": SIGMA_MIN},
         "timeConvention": "variance t = sigma²; R inverse variance-time; F density per variance-time",
         "estimator": "histogram; both display densities smoothed by identical one-cell Gaussian; JS uses unsmoothed aggregated masses plus overflow",
         "tolerance": {"directAbs": 1e-5, "directRelative": 0.005, "residualDisplay": 1e-5, "maskRelative": 1e-5},

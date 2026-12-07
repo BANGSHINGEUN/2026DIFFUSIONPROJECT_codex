@@ -115,14 +115,13 @@ def binary_checks(directory, m):
         assert np.isfinite(values).all()
         return values
 
-    initial = {}
+    near(m["noise"][0] ** 2, 1, 0)
+    near(m["initialization"]["displayVariance"], 1, 0)
+    initial = np.random.default_rng(m["displaySeed"]).standard_normal((m["particles"], 2)).astype("<f4")
     for tag, preset in m["datasets"].items():
-        letter, w = tag.split("-")
+        _, w = tag.split("-")
         trajectory = load(preset["trajectory"], (len(m["displayFrames"]), m["particles"], 2))
-        if letter in initial:
-            np.testing.assert_array_equal(trajectory[0], initial[letter])
-        else:
-            initial[letter] = trajectory[0].copy()
+        np.testing.assert_array_equal(trajectory[0], initial)
         density = load(preset["density"], (len(m["comparisonFrames"]), 3, m["grid"], m["grid"]))
         assert (density[:, :2] >= 0).all()
         if w in ("0", "1"):
@@ -155,7 +154,7 @@ def converge_solver(gmm, m):
     rng = np.random.default_rng(RNG + 1)
     worst = []
     for target, w in [(0, 0), (0, 1), (0, 4), (1, 4), (1, 8)]:
-        initial, _ = gmm.matched(rng, 384, 5, target, w)
+        initial, _ = gmm.matched(rng, 384, m["noise"][0], target, w)
         results = []
         for steps in (128, 256, 512):
             sigmas = schedule(steps)

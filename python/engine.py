@@ -7,6 +7,10 @@ import subprocess
 import numpy as np
 from scipy.special import logsumexp
 
+SIGMA_MAX = 1.0
+SIGMA_MIN = 0.002
+RHO = 7
+
 
 def load_kernel():
     source = Path(__file__).with_name("kernel.cpp")
@@ -116,8 +120,8 @@ class Mixture:
         return np.concatenate(batches)[:n], accepted / proposed
 
 
-def schedule(steps):
-    return np.r_[np.linspace(5 ** (1 / 7), 0.002 ** (1 / 7), steps)**7, 0.0]
+def schedule(steps, sigma_max=SIGMA_MAX, sigma_min=SIGMA_MIN, rho=RHO):
+    return np.r_[np.linspace(sigma_max ** (1 / rho), sigma_min ** (1 / rho), steps)**rho, 0.0]
 
 
 def solve(gmm, initial, sigmas, target, w, save):

@@ -52,12 +52,16 @@
       <section id="sampling" aria-labelledby="sampling-title">
         <div class="section-intro">
           <h2 id="sampling-title">How does CFG work?</h2>
-          <p>The exact conditional score gives us a reference for the target class. Both panels start with the same class-conditioned noise so you can see where changing the score sends the particles.</p>
+          <p>Both panels start from the same standard Gaussian with unit variance. Follow the paths to see how changing the guidance strength moves particles toward different branches.</p>
         </div>
 
         <div class="explorer" id="sampling-explorer" aria-busy="true">
           <div class="toolbar">
-            <div class="control-field"><span>Guidance strength <i>w</i></span><div class="segments" data-control="guidance" aria-label="Sampling guidance strength"></div></div>
+            <div class="scrub strength-control">
+              <div><label for="sampling-strength">Guidance strength <i>w</i></label><output for="sampling-strength">4</output></div>
+              <input id="sampling-strength" data-strength type="range" min="0" max="8" step="1" value="4" aria-label="Sampling guidance strength">
+              <div class="range-ends"><span>0</span><span>8</span></div>
+            </div>
             <div class="control-field class-control"><span>Target class</span><div class="segments" data-control="class" aria-label="Sampling target class"></div></div>
             <div class="control-field overlays"><span>Score overlays</span>
               <div class="overlay-group" aria-label="Show score vectors">
@@ -71,8 +75,8 @@
           <p class="load-status" id="sampling-status" role="status">Loading sampling data…</p>
           <div class="sampler-plots paired">
             <figure class="plot-card">
-              <figcaption><div><strong>Exact-score reference</strong><small>True conditional flow</small></div><span class="value-tag">w = 1</span></figcaption>
-              <canvas id="baseline" tabindex="0" aria-label="Exact-score conditional reference trajectories. Use left and right arrows to select a particle."></canvas>
+              <figcaption><div><strong>Conditional flow</strong><small>Exact conditional score · Gaussian start</small></div><span class="value-tag">w = 1</span></figcaption>
+              <canvas id="baseline" tabindex="0" aria-label="Conditional score trajectories from the standard Gaussian. Use left and right arrows to select a particle."></canvas>
             </figure>
             <figure class="plot-card">
               <figcaption><div><strong id="guided-title">CFG flow</strong><small id="guided-subtitle">Extrapolated score · shared start</small></div><span class="value-tag accent" id="guided-label">w = 4</span></figcaption>
@@ -87,14 +91,14 @@
             </div>
             <div class="scrub"><div><label for="sampling-frame">Sampling progress</label><output id="sampling-noise" for="sampling-frame"></output></div>
               <input id="sampling-frame" type="range" min="0" max="64" value="32">
-              <div class="range-ends"><span>High noise</span><span>Clean samples</span></div>
+              <div class="range-ends"><span>Unit Gaussian</span><span>Clean samples</span></div>
             </div>
             <div class="view-controls">
-              <label><input type="checkbox" id="trails" checked> Trails</label>
+              <label><input type="checkbox" id="trails" checked> Trajectories</label>
               <label><input type="checkbox" id="zoom" checked> Auto zoom</label>
             </div>
           </div>
-          <div class="figure-note">Contours show the true class densities at the current noise level. Orange marks the target class. Auto zoom frames both panels together and the axes show original coordinates. Click a particle to inspect its score. Arrows share a capped display scale. Trails connect saved solver states.</div>
+          <div class="figure-note">Teal lines trace particles from the start to the current step. Click a particle to highlight its complete path and inspect its score. Orange outlines show the target class density at the current noise level. Auto zoom frames both panels together in the original coordinates.</div>
           <details class="inspector" id="particle-inspector" open>
             <summary>Score decomposition <span id="particle-heading"></span></summary>
             <div class="inspector-body">
@@ -108,7 +112,7 @@
         </div>
 
         <div class="method" id="method">
-          <div><h3>What guidance changes</h3><p>With the exact score and class-conditioned start used here, <i>w</i> = 1 recovers the true conditional distribution in the continuous-time limit. At <i>w</i> = 0 the flow uses the unconditional score. Above 1, CFG extrapolates the score and can redistribute samples even in this exact model. In trained image generators, CFG often strengthens prompt adherence while using learned scores.</p></div>
+          <div><h3>What guidance changes</h3><p>At <i>w</i> = 1 the flow uses the exact conditional score. To recover the true conditional distribution, the continuous-time flow must start from the matching noisy class density. Here the common Gaussian start isolates the effect of changing the score. At <i>w</i> = 0 the score is unconditional. Above 1, CFG extrapolates the score and can redistribute samples.</p></div>
           <div class="equations">
             <div data-tex="G_t=s_c-s_u,\qquad s_{\rm CFG}=s_u+wG_t=s_c+(w-1)G_t"></div>
             <div data-tex="\frac{dx}{d\sigma}=-\sigma s_{\rm CFG},\qquad t=\sigma^2"></div>
@@ -124,7 +128,11 @@
         <div class="equation-strip" data-tex="\tilde p_t(x)=\frac{p_t(x\mid c)^w p_t(x)^{1-w}}{Z_t},\qquad q_t^{\rm CFG}=(\Phi^w_{T\to t})_\#\tilde p_T"></div>
         <div class="explorer" id="distribution-explorer" aria-busy="true">
           <div class="toolbar">
-            <div class="control-field"><span>Guidance strength <i>w</i></span><div class="segments" data-control="guidance" aria-label="Distribution guidance strength"></div></div>
+            <div class="scrub strength-control">
+              <div><label for="distribution-strength">Guidance strength <i>w</i></label><output for="distribution-strength">4</output></div>
+              <input id="distribution-strength" data-strength type="range" min="0" max="8" step="1" value="4" aria-label="Distribution guidance strength">
+              <div class="range-ends"><span>0</span><span>8</span></div>
+            </div>
             <div class="control-field class-control"><span>Target class</span><div class="segments" data-control="class" aria-label="Distribution target class"></div></div>
             <div class="scrub compare-control"><div><label for="distribution-frame">Noise level</label><output id="distribution-noise" for="distribution-frame"></output></div>
               <input id="distribution-frame" type="range" min="0" max="32" value="16">
@@ -161,7 +169,11 @@
         </details>
         <div class="explorer" id="consistency-explorer" aria-busy="true">
           <div class="toolbar">
-            <div class="control-field"><span>Guidance strength <i>w</i></span><div class="segments" data-control="guidance" aria-label="Consistency guidance strength"></div></div>
+            <div class="scrub strength-control">
+              <div><label for="consistency-strength">Guidance strength <i>w</i></label><output for="consistency-strength">4</output></div>
+              <input id="consistency-strength" data-strength type="range" min="0" max="8" step="1" value="4" aria-label="Consistency guidance strength">
+              <div class="range-ends"><span>0</span><span>8</span></div>
+            </div>
             <div class="control-field class-control"><span>Target class</span><div class="segments" data-control="class" aria-label="Consistency target class"></div></div>
             <div class="scrub compare-control"><div><label for="consistency-frame">Noise level</label><output id="consistency-noise" for="consistency-frame"></output></div>
               <input id="consistency-frame" type="range" min="0" max="32" value="16">

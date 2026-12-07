@@ -39,6 +39,7 @@ const state = {
 };
 
 const canvases = [$('baseline'), $('guided')];
+const strengthSliders = all('[data-strength]');
 const samplePlots = [];
 const fpPlots = [];
 const plotsBySection = {
@@ -72,7 +73,7 @@ function status(section, message, busy) {
 }
 
 function updateControls() {
-  pressed('[data-w]', state.w, 'w');
+  syncStrength(state.w);
   pressed('[data-class]', state.target, 'class');
   $('guided-label').textContent = `w = ${state.w}`;
   $('guided-title').textContent = state.w === 0 ? 'Unconditional flow'
@@ -89,6 +90,13 @@ function updateControls() {
     $(name + '-frame').value = j;
     $(name + '-frame').setAttribute('aria-valuetext', 'Noise sigma ' + number(manifest.noise[manifest.comparisonFrames[j]]));
     $(name + '-noise').value = `σ = ${number(manifest.noise[manifest.comparisonFrames[j]])}`;
+  }
+}
+
+function syncStrength(w) {
+  for (const slider of strengthSliders) {
+    slider.value = w;
+    slider.parentElement.querySelector('output').value = w;
   }
 }
 
@@ -179,14 +187,14 @@ function arrowRows(frame, sigma, trajectories) {
   return rows;
 }
 
-function trail(plot, values, frame, particle, count) {
+function tracePath(plot, values, frame, particle) {
   const {ctx, x, y} = plot;
-  ctx.beginPath();
-  for (let k = Math.max(0, frame - count); k <= frame; k++) {
-    const point = positions(values, k, particle);
-    ctx[k === Math.max(0, frame - count) ? 'moveTo' : 'lineTo'](x(point[0]), y(point[1]));
+  const start = positions(values, 0, particle);
+  ctx.moveTo(x(start[0]), y(start[1]));
+  for (let step = 1; step <= frame; step++) {
+    const point = positions(values, step, particle);
+    ctx.lineTo(x(point[0]), y(point[1]));
   }
-  ctx.stroke();
 }
 
 function renderSampling() {
@@ -217,12 +225,19 @@ function renderSampling() {
     drawTrees(plot, shapes, frameMeta ?? manifest.contours, state.target);
     const values = trajectories[panel];
     const {ctx, x, y} = plot;
+    const chosen = state.sample;
     clip(plot);
-    if (state.trails) {
-      ctx.strokeStyle = '#4a645831';
-      ctx.lineWidth = 0.85;
-      const stride = Math.max(1, Math.floor(manifest.particles / 57));
-      for (let p = 0; p < manifest.particles; p += stride) trail(plot, values, frame, p, 10);
+    if (state.trails && frame > 0) {
+      ctx.lineCap = ctx.lineJoin = 'round';
+      ctx.strokeStyle = '#2a615cb3';
+      ctx.lineWidth = 1.65;
+      ctx.beginPath();
+      const count = Math.min(22, manifest.particles);
+      for (let i = 0; i < count; i++) {
+        const id = Math.floor((i + 0.5) * manifest.particles / count);
+        tracePath(plot, values, frame, id);
+      }
+      ctx.stroke();
     }
     ctx.beginPath();
     const start = frame * manifest.particles * 2;
@@ -237,12 +252,13 @@ function renderSampling() {
     for (const row of arrows[panel]) {
       for (const field of fieldNames) arrow(plot, row.point, row.fields[field], fieldColors[field], scale);
     }
-    const chosen = state.sample;
     if (chosen.id !== null) {
-      if (state.trails) {
-        ctx.strokeStyle = '#3377aa';
-        ctx.lineWidth = 1.5;
-        trail(plot, values, frame, chosen.id, frame);
+      if (state.trails && frame > 0) {
+        ctx.strokeStyle = '#245995';
+        ctx.lineWidth = 2.5;
+        ctx.beginPath();
+        tracePath(plot, values, frame, chosen.id);
+        ctx.stroke();
       }
       marker(plot, positions(values, frame, chosen.id));
     } else if (chosen.point) {
@@ -375,22 +391,34 @@ function pointOn(plot, event) {
 }
 
 function connect() {
-  const createControls = (selector, options, key, change) => all(selector).forEach(container => {
-    container.replaceChildren(...options.map(value => {
+  for (const slider of strengthSliders) {
+    const presets = manifest.presets;
+    slider.min = presets[0];
+    slider.max = presets.at(-1);
+    slider.step = presets[1] - presets[0];
+    slider.addEventListener('input', () => {
+      if (state.playing) setPlaying(false);
+      syncStrength(slider.valueAsNumber);
+    });
+    slider.addEventListener('change', () => {
+      state.w = slider.valueAsNumber;
+      loadSelection();
+    });
+  }
+  all('[data-control=class]').forEach(container => {
+    container.replaceChildren(...['A', 'B'].map(value => {
       const button = document.createElement('button');
       button.type = 'button';
       button.textContent = value;
-      button.dataset[key] = value;
-      button.setAttribute('aria-label', key === 'w' ? `w = ${value}` : `Class ${value}`);
+      button.dataset.class = value;
+      button.setAttribute('aria-label', `Class ${value}`);
       button.addEventListener('click', () => {
-        change(value);
+        state.target = value;
         loadSelection();
       });
       return button;
     }));
   });
-  createControls('[data-control=guidance]', manifest.presets, 'w', value => { state.w = value; });
-  createControls('[data-control=class]', ['A', 'B'], 'class', value => { state.target = value; });
   for (const name of Object.keys(plotsBySection)) {
     const slider = $(name + '-frame');
     const frames = name === 'sampling' ? manifest.displayFrames : manifest.comparisonFrames;
@@ -515,7 +543,8 @@ async function start() {
     const values = await binary(m.contours.file, 2 * m.contours.side ** 2);
     trees = cleanContours(values, m.contours);
     $('component-count').textContent = (2 * m.dataset.componentsPerClass).toLocaleString() + ' Gaussian components';
-    state.step = m.comparisonFrames[Math.round(m.comparisonFrames.length * 0.6)];
+    state.step = m.displayFrames.reduce((best, step) =>
+      Math.abs(m.noise[step] - 0.12) < Math.abs(m.noise[best] - 0.12) ? step : best);
     connect();
     renderHero();
     await loadSelection();
