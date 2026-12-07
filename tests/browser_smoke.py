@@ -1,0 +1,144 @@
+"""Exercise the published static entry point with Chromium and Playwright."""
+import argparse
+from pathlib import Path
+import sys
+
+import numpy as np
+from playwright.sync_api import expect, sync_playwright
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "python"))
+from dataset import trees
+from engine import Mixture
+
+
+def run(url, executable):
+    with sync_playwright() as p:
+        browser = p.chromium.launch(executable_path=executable, args=["--no-sandbox"])
+        page = browser.new_page(viewport={"width": 1440, "height": 1040})
+        errors = []
+        page.on("pageerror", lambda error: errors.append(str(error)))
+        page.on("console", lambda message: errors.append(message.text) if message.type == "error" else None)
+        page.on("response", lambda response: errors.append(
+            f"{response.status} {response.url}") if response.status >= 400 else None)
+        page.goto(url, wait_until="networkidle")
+        sampling, distribution, consistency = [page.locator("#" + section)
+                                                for section in ("sampling", "distribution", "consistency")]
+        sections = [sampling, distribution, consistency]
+
+        def ready():
+            for section in sections:
+                expect(section.locator(".explorer")).to_have_attribute("aria-busy", "false")
+                expect(section.locator(".load-status")).to_be_empty()
+
+        def choose(section, title):
+            section.get_by_role("button", name=title, exact=True).click()
+
+        def text(id_):
+            return page.locator(id_).inner_text()
+
+        expect(sampling.locator(".load-status")).to_be_empty()
+        assert not page.evaluate("performance.getEntriesByType('resource').some(r => r.name.includes('density-A-4'))")
+        distribution.scroll_into_view_if_needed()
+        ready()
+        page.evaluate("window.scrollTo(0, 0)")
+        assert page.locator(".katex").count() == 6
+        expect(page.locator("#condition")).to_have_text("Nonzero residual detected")
+        first = text("#particle-description")
+        choose(sampling, "Unconditional")
+        expect(sampling.get_by_role("button", name="Unconditional", exact=True)).to_have_attribute("aria-pressed", "true")
+        assert text("#particle-description") == first
+        choose(sampling, "w = 1")
+        ready()
+        before = text("#particle-description")
+        page.locator("#guided").focus()
+        page.keyboard.press("ArrowRight")
+        expect(page.locator("#particle-heading")).to_have_text("Particle 2")
+        assert text("#particle-description") != before
+        choose(sampling, "Final")
+        assert "σ = 0" in text("#sampling-noise")
+        assert "zero velocity" in text("#particle-description")
+        matching_panels = page.evaluate("""() => {
+          const a = document.querySelector('#baseline'), b = document.querySelector('#guided');
+          return a.toDataURL() === b.toDataURL();
+        }""")
+        assert matching_panels, "Identical state produced different canvases at w=1"
+        expect(page.locator("#condition")).to_contain_text("R ≡ 0")
+        expect(page.locator("#fp-value")).to_have_text("0")
+        choose(sampling, "Reset")
+        assert "step 0/" in text("#sampling-noise")
+        sample_slider = page.locator("#sampling-frame")
+        choose(sampling, "Play sampling animation")
+        page.wait_for_function("Number(document.getElementById('sampling-frame').value) > 2")
+        choose(sampling, "Pause sampling animation")
+        assert int(sample_slider.input_value()) > 0
+        assert text("#particle-heading") == "Particle 2"
+        choose(sampling, "Class B")
+        ready()
+        choose(consistency, "w = 0")
+        ready()
+        expect(page.locator("#condition")).to_contain_text("R ≡ 0")
+        for section in sections:
+            expect(section.get_by_role("button", name="Class B")).to_have_attribute("aria-pressed", "true")
+            expect(section.get_by_role("button", name="w = 0", exact=True)).to_have_attribute("aria-pressed", "true")
+        choose(consistency, "w = 4")
+        ready()
+        slider = page.locator("#distribution-frame")
+        slider.focus()
+        page.keyboard.press("End")
+        assert page.locator("#consistency-frame").input_value() == slider.input_value()
+        expect(page.locator("#condition")).to_have_text("Nonzero residual detected")
+        assert float(text("#js-value").split()[0]) > 0.1
+        choose(consistency, "Density-weighted F")
+        expect(page.locator("#residual-subtitle")).to_contain_text("density-weighted")
+        coordinate = text("#fp-point")
+        page.locator("#residual").focus()
+        page.keyboard.press("ArrowUp")
+        assert text("#fp-point") != coordinate
+        canvas = page.locator("#magnitude")
+        canvas.click(position={"x": canvas.bounding_box()["width"] / 2 + 20, "y": 100})
+        assert text("#fp-point") != coordinate
+        assert "Tilted log-density" in text("#fp-values")
+        page.get_by_label("Clean contours").check()
+        page.locator("#js-chart svg rect").click(position={"x": 40, "y": 20})
+        assert int(slider.input_value()) < 10
+
+        # Rapid updates should leave fields and readouts keyed to the latest settings.
+        for w in (2, 8, 6):
+            choose(distribution, f"w = {w}")
+        ready()
+        expect(page.locator("#guided-label")).to_have_text("w = 6")
+        assert "w = 6" in text("#particle-description")
+        parity = page.evaluate("""async () => {
+          const {makeScoreQuery} = await import('./js/math.js');
+          const dataset = await (await fetch('./data/gmm.json')).json();
+          const query = makeScoreQuery(dataset);
+          return [[0, .05, 'A', [0, .03]], [1, .2, 'B', [.42, -.6]],
+                  [0, 5, 'A', [11, -8]]].map(([label, sigma, target, pt]) =>
+                    [label, sigma, pt, query(pt, sigma, target, 4)]);
+        }""")
+        gmm = Mixture(trees())
+        for label, sigma, pt, js in parity:
+            c, u, su, guidance = gmm.fields(np.array([pt]), sigma, label)
+            np.testing.assert_allclose(js["conditional"], c[0, 1:3], atol=1e-9)
+            np.testing.assert_allclose(js["unconditional"], su[0, :2], atol=1e-9)
+            np.testing.assert_allclose(js["guidance"], guidance[0], atol=1e-9)
+            np.testing.assert_allclose(js["cfg"], c[0, 1:3] + 3 * guidance[0], atol=1e-9)
+            np.testing.assert_allclose([js["logConditional"], js["logUnconditional"]],
+                                       [c[0, 0], u[0]], atol=1e-9)
+        page.set_viewport_size({"width": 390, "height": 844})
+        page.reload(wait_until="networkidle")
+        distribution.scroll_into_view_if_needed()
+        ready()
+        assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+        assert page.locator("#hero-plot").is_visible()
+        assert not errors, errors
+        browser.close()
+    print("Chromium passed desktop/mobile, controls, synchronization, SVG/Canvas rendering and Python–JS parity")
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--url", default="http://127.0.0.1:3000/")
+    parser.add_argument("--chromium")
+    args = parser.parse_args()
+    run(args.url, args.chromium)

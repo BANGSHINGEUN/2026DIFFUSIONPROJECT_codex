@@ -1,0 +1,215 @@
+const d3 = globalThis.d3;
+const INT = new Intl.NumberFormat('en', {maximumSignificantDigits: 3});
+export const fieldColors = {conditional: '#299765', unconditional: '#CB6255', guidance: '#397FC5', cfg: '#9865C4'};
+const sequential = '#35624e', orange = '#a46140';
+
+export function number(value) {
+  if (!Number.isFinite(value)) return '—';
+  if (value === 0) return '0';
+  return Math.abs(value) < 0.001 || Math.abs(value) >= 10000 ? value.toExponential(2) : INT.format(value);
+}
+
+export function surface(canvas, bound, square = false, hero = false) {
+  const width = canvas.clientWidth, height = canvas.clientHeight;
+  const ratio = Math.min(devicePixelRatio || 1, 2);
+  const pixels = [Math.max(1, Math.round(width * ratio)), Math.max(1, Math.round(height * ratio))];
+  if (canvas.width !== pixels[0] || canvas.height !== pixels[1]) {
+    canvas.width = pixels[0];
+    canvas.height = pixels[1];
+  }
+  const ctx = canvas.getContext('2d');
+  ctx.setTransform(ratio, 0, 0, ratio, 0, 0);
+  ctx.clearRect(0, 0, width, height);
+  const margin = hero ? 11 : 24;
+  const w = Math.max(1, width - 2 * margin), h = Math.max(1, height - 2 * margin);
+  const unit = (square ? Math.min(w, h) : h) / (2 * bound);
+  const region = square ? Math.min(w, h) : w;
+  const left = (width - region) / 2, top = (height - 2 * bound * unit) / 2;
+  const right = width - left, bottom = height - top;
+  const x = value => width / 2 + value * unit;
+  const y = value => height / 2 - value * unit;
+  const point = (px, py) => [(px - width / 2) / unit, (height / 2 - py) / unit];
+  return {ctx, x, y, point, unit, width, height, left, right, top, bottom, bound, hero};
+}
+
+export function clip(plot) {
+  const {ctx, left, top, right, bottom} = plot;
+  ctx.save();
+  ctx.beginPath();
+  ctx.rect(left, top, right - left, bottom - top);
+  ctx.clip();
+}
+
+export function grid(plot, labels = true) {
+  const {ctx, x, y, left, top, right, bottom, bound, hero} = plot;
+  const xBound = (right - left) / (2 * plot.unit);
+  ctx.fillStyle = hero ? '#6e786a' : '#606d5e';
+  ctx.font = '10px "DM Sans", sans-serif';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'top';
+  for (const value of d3.ticks(-xBound, xBound, hero ? 18 : 6)) {
+    ctx.strokeStyle = value === 0 ? '#bfc6b8' : '#e5e8dd';
+    ctx.beginPath();
+    ctx.moveTo(x(value), top);
+    ctx.lineTo(x(value), bottom);
+    ctx.stroke();
+    if (labels) ctx.fillText(number(value), x(value), bottom + 4);
+  }
+  ctx.textAlign = 'right';
+  ctx.textBaseline = 'middle';
+  for (const value of d3.ticks(-bound, bound, hero ? 15 : 5)) {
+    ctx.strokeStyle = value === 0 ? '#bfc6b8' : '#e5e8dd';
+    ctx.beginPath();
+    ctx.moveTo(left, y(value));
+    ctx.lineTo(right, y(value));
+    ctx.stroke();
+    if (labels) ctx.fillText(number(value), left - 3, y(value), 20);
+  }
+  if (labels) {
+    ctx.fillText('x', right + 16, bottom + 9);
+    ctx.fillText('y', left - 4, top - 7);
+  }
+}
+
+export function cleanContours(values, meta) {
+  const cells = meta.side ** 2;
+  return meta.levels.map((levels, index) => d3.contours().size([meta.side, meta.side])
+    .thresholds(levels)(values.subarray(index * cells, (index + 1) * cells)));
+}
+
+export function drawTrees(plot, contours, meta, target, hero = false) {
+  const {ctx, unit, x, y} = plot;
+  clip(plot);
+  ctx.translate(x(-meta.bound), y(-meta.bound));
+  const scale = 2 * meta.bound * unit / meta.side;
+  ctx.scale(scale, -scale);
+  for (const index of target === 'A' ? [1, 0] : [0, 1]) {
+    const selected = 'AB'[index] === target;
+    const color = selected ? '#a65936' : hero ? '#4c7060' : '#68776c';
+    const path = d3.geoPath(null, ctx);
+    contours[index].forEach((shape, level) => {
+      ctx.beginPath();
+      path(shape);
+      ctx.fillStyle = selected ? ['#e1ab8150', '#d1956a55', '#c6764859'][level]
+        : hero ? ['#91a99752', '#779d8455', '#628d755f'][level] : '#a8b2a52d';
+      ctx.strokeStyle = color + (hero ? 'ae' : '8b');
+      ctx.lineWidth = (hero ? 0.83 : 0.69) / scale;
+      ctx.fill('evenodd');
+      ctx.stroke();
+    });
+  }
+  ctx.restore();
+}
+
+export function arrow(plot, point, v, color, scale) {
+  const {ctx, x, y} = plot;
+  const ax = x(point[0]), ay = y(point[1]);
+  const length = Math.hypot(...v);
+  const pixels = Math.min(31, scale * length);
+  if (pixels < 1.3) return;
+  const dx = v[0] * pixels / length, dy = -v[1] * pixels / length;
+  const bx = ax + dx, by = ay + dy;
+  const angle = Math.atan2(dy, dx), head = Math.min(5, pixels * 0.4);
+  ctx.strokeStyle = color;
+  ctx.lineWidth = 1.35;
+  ctx.beginPath();
+  ctx.moveTo(ax, ay);
+  ctx.lineTo(bx, by);
+  ctx.moveTo(bx - head * Math.cos(angle - 0.5), by - head * Math.sin(angle - 0.5));
+  ctx.lineTo(bx, by);
+  ctx.lineTo(bx - head * Math.cos(angle + 0.5), by - head * Math.sin(angle + 0.5));
+  ctx.stroke();
+}
+
+const cream = [250, 248, 238], negative = [48, 110, 166], positive = [180, 68, 49];
+const forest = [31, 91, 70], masked = [242, 242, 235];
+
+function blend(a, b, amount) {
+  return a.map((from, index) => from + (b[index] - from) * amount);
+}
+
+export function heatmap(plot, n, value, limit, signed, mask, compress = false) {
+  const {ctx, left, right, top, bottom} = plot;
+  const raster = document.createElement('canvas');
+  raster.width = raster.height = n;
+  const imageCtx = raster.getContext('2d');
+  const image = imageCtx.createImageData(n, n);
+  for (let i = 0; i < n * n; i++) {
+    const flipped = (n - 1 - Math.floor(i / n)) * n + i % n;
+    const v = value(i);
+    const fraction = Math.min(1, Math.abs(v) / (limit || 1));
+    const amount = compress ? Math.asinh(100 * fraction) / Math.asinh(100) : fraction;
+    const color = mask && mask(i) ? masked : blend(cream,
+      signed ? (v < 0 ? negative : positive) : forest, signed ? amount : Math.sqrt(amount));
+    image.data.set([...color, 255], 4 * flipped);
+  }
+  imageCtx.putImageData(image, 0, 0);
+  ctx.drawImage(raster, left, top, right - left, bottom - top);
+  ctx.strokeStyle = '#bdc9bb';
+  ctx.strokeRect(left, top, right - left, bottom - top);
+}
+
+export function colorbar(element, limit, signed, unit) {
+  const ramp = signed ? 'linear-gradient(90deg,#306ea6,#faf8ee,#b44431)'
+    : 'linear-gradient(90deg,#faf8ee,#6d9986,#1f5b46)';
+  element.innerHTML = `<div class="ramp" style="background:${ramp}"></div><div class="ticks"><span>${signed ? number(-limit) : '0'}</span>${signed ? '<span>0</span>' : ''}<span>${number(limit)}</span></div><span class="unit">${unit}</span>`;
+}
+
+export function marker(plot, point) {
+  const {ctx, x, y} = plot;
+  clip(plot);
+  ctx.beginPath();
+  ctx.arc(x(point[0]), y(point[1]), 4.4, 0, 2 * Math.PI);
+  ctx.fillStyle = '#fffdf5';
+  ctx.fill();
+  ctx.strokeStyle = '#23362b';
+  ctx.lineWidth = 1.5;
+  ctx.stroke();
+  ctx.restore();
+}
+
+export function chart(element, series, index, unit, onSelect) {
+  const width = Math.max(290, element.clientWidth), height = 205;
+  const pad = {top: 15, bottom: 36, left: 56, right: 22};
+  const last = series[0].values.length - 1;
+  const maximum = d3.max(series, line => d3.max(line.values)) || 1e-5;
+  const x = d3.scaleLinear([0, last], [pad.left, width - pad.right]);
+  const y = d3.scaleLinear([0, maximum * 1.09], [height - pad.bottom, pad.top]).nice(4);
+  element.replaceChildren();
+  const svg = d3.select(element).append('svg').attr('viewBox', `0 0 ${width} ${height}`)
+    .attr('role', 'img').attr('aria-label', element.getAttribute('aria-label'));
+  const yAxis = svg.append('g').attr('transform', `translate(${pad.left},0)`)
+    .call(d3.axisLeft(y).ticks(4).tickSize(-(width - pad.left - pad.right)).tickFormat(number));
+  yAxis.select('.domain').remove();
+  yAxis.selectAll('line').attr('stroke', '#e8eadf');
+  yAxis.selectAll('text').attr('fill', '#536459').attr('dx', '-4');
+  svg.append('g').attr('transform', `translate(0,${height - pad.bottom})`)
+    .call(d3.axisBottom(x).tickValues([0, last / 4, last / 2, last * 3 / 4, last])
+      .tickFormat(v => Math.round(100 * v / last) + '%'))
+    .attr('color', '#5e6d61');
+  svg.append('text').attr('x', width / 2).attr('y', height - 4)
+    .attr('text-anchor', 'middle').attr('fill', '#536459').attr('font-size', 10)
+    .text('Saved reverse schedule · high noise → clean');
+  const range = d3.line().x((_, i) => x(i)).y(v => y(v));
+  for (const [i, line] of series.entries()) {
+    const color = line.selected ? sequential : [orange, '#688598', '#80649c'][i % 3];
+    line.color = color;
+    svg.append('path').attr('d', range(line.values)).attr('stroke', color)
+      .attr('stroke-width', line.selected ? 2.4 : 1.4)
+      .attr('stroke-dasharray', line.selected ? null : (i % 2 ? '2 3' : '5 4'))
+      .attr('fill', 'none');
+  }
+  const selected = series.find(line => line.selected);
+  svg.append('line').attr('x1', x(index)).attr('x2', x(index)).attr('y1', pad.top)
+    .attr('y2', height - pad.bottom).attr('stroke', '#a5b2a3').attr('stroke-dasharray', '3 3');
+  svg.append('circle').attr('cx', x(index)).attr('cy', y(selected.values[index]))
+    .attr('r', 4.3).attr('stroke', '#fffdfa').attr('stroke-width', 1.5).attr('fill', sequential)
+    .append('title').text(number(selected.values[index]) + ' ' + unit);
+  svg.append('rect').attr('x', pad.left).attr('y', pad.top).attr('width', width - pad.left - pad.right)
+    .attr('height', height - pad.top - pad.bottom).attr('fill', 'transparent').style('cursor', 'crosshair')
+    .on('click', event => onSelect(Math.round(x.invert(d3.pointer(event, svg.node())[0]))));
+  const legend = document.createElement('div');
+  legend.className = 'chart-legend';
+  legend.innerHTML = series.map(line => `<span><i style="--curve:${line.color}"></i>${line.label}</span>`).join('');
+  element.append(legend);
+}

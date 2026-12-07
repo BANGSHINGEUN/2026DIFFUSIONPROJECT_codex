@@ -1,0 +1,204 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="A scientific visual essay on classifier-free guidance, guided sampling and Fokker–Planck consistency.">
+  <meta name="theme-color" content="#faf9f5">
+  <link rel="icon" href="./vendor/lab.png" type="image/png">
+  <title>Classifier-Free Guidance · Diffusion Lab</title>
+  <link rel="stylesheet" href="./vendor/katex/katex.min.css">
+  <link rel="stylesheet" href="./style.css">
+  <script defer src="./vendor/d3.min.js"></script>
+  <script defer src="./vendor/katex/katex.min.js"></script>
+  <script type="module" src="./js/app.js"></script>
+</head>
+<body>
+  <header class="site-header">
+    <div class="shell header-inner">
+      <a class="brand" href="#top"><span class="brand-mark" aria-hidden="true">✳︎</span> Diffusion Lab</a>
+      <nav aria-label="Sections">
+        <a href="#sampling" aria-current="location">Sampling</a>
+        <a href="#distribution">Distributions</a>
+        <a href="#consistency">Consistency</a>
+      </nav>
+      <a class="header-source" href="#references">References <span aria-hidden="true">→</span></a>
+    </div>
+  </header>
+  <main id="top">
+    <div class="hero">
+      <div class="shell hero-inner">
+        <div class="hero-copy">
+          <p class="eyebrow"><span></span> An interactive visual essay</p>
+          <h1>Classifier-Free<br><em>Guidance</em></h1>
+          <p class="hero-summary">Follow particles from noise to a fractal tree, then see where the density implied by guidance diverges from what the sampler produces.</p>
+          <div class="hero-links">
+            <a class="primary" href="#sampling">Explore sampling <span aria-hidden="true">↓</span></a>
+            <a class="text-link" href="#method">Read the method <span aria-hidden="true">→</span></a>
+          </div>
+        </div>
+        <figure class="hero-figure">
+          <div class="hero-plot">
+            <canvas id="hero-plot" role="img" aria-label="Density contours of the original two-class fractal Gaussian mixture."></canvas>
+            <span class="class-label class-a"><i></i> Class A</span>
+            <span class="class-label class-b"><i></i> Class B</span>
+          </div>
+          <figcaption><span>Autoguidance toy distribution</span><span id="component-count">2,032 Gaussian components</span></figcaption>
+        </figure>
+      </div>
+    </div>
+
+    <div class="shell article">
+      <section id="sampling" aria-labelledby="sampling-title">
+        <div class="section-intro">
+          <h2 id="sampling-title">How does CFG work?</h2>
+          <p>Both panels begin with the same particles. Turn on the score vectors and watch guidance alter their paths through the same noise schedule.</p>
+        </div>
+
+        <div class="explorer" id="sampling-explorer" aria-busy="true">
+          <div class="toolbar">
+            <div class="control-field"><span>Guidance strength <i>w</i></span><div class="segments" data-control="guidance" aria-label="Sampling guidance strength"></div></div>
+            <div class="control-field class-control"><span>Target class</span><div class="segments" data-control="class" aria-label="Sampling target class"></div></div>
+            <div class="control-field overlays"><span>Score overlays</span>
+              <div class="overlay-group" aria-label="Show score vectors">
+                <button type="button" data-overlay="conditional" aria-pressed="true"><i></i>Conditional</button>
+                <button type="button" data-overlay="unconditional" aria-pressed="false"><i></i>Unconditional</button>
+                <button type="button" data-overlay="guidance" aria-pressed="true"><i></i>Guidance</button>
+                <button type="button" data-overlay="cfg" aria-pressed="false"><i></i>CFG</button>
+              </div>
+            </div>
+          </div>
+          <p class="load-status" id="sampling-status" role="status">Loading sampling data…</p>
+          <div class="sampler-plots paired">
+            <figure class="plot-card">
+              <figcaption><div><strong>Conditional baseline</strong><small>Without extra guidance</small></div><span class="value-tag">w = 1</span></figcaption>
+              <canvas id="baseline" tabindex="0" aria-label="Conditional particle trajectories. Use left and right arrows to select a particle."></canvas>
+            </figure>
+            <figure class="plot-card">
+              <figcaption><div><strong>Guided sampling</strong><small>Same initial particles</small></div><span class="value-tag accent" id="guided-label">w = 4</span></figcaption>
+              <canvas id="guided" tabindex="0" aria-label="Guided particle trajectories. Use left and right arrows to select a particle."></canvas>
+            </figure>
+          </div>
+          <div class="transport">
+            <div class="transport-buttons">
+              <button type="button" id="play" class="play" aria-label="Play sampling animation"><span aria-hidden="true">▶</span> Play</button>
+              <button type="button" id="reset">Reset</button>
+              <button type="button" id="final">Final</button>
+            </div>
+            <div class="scrub"><div><label for="sampling-frame">Sampling progress</label><output id="sampling-noise" for="sampling-frame"></output></div>
+              <input id="sampling-frame" type="range" min="0" max="64" value="32">
+              <div class="range-ends"><span>High noise</span><span>Clean samples</span></div>
+            </div>
+            <div class="view-controls">
+              <label><input type="checkbox" id="trails" checked> Trails</label>
+              <label><input type="checkbox" id="zoom" checked> Auto zoom</label>
+            </div>
+          </div>
+          <div class="figure-note">Orange contours mark the selected class. Click a particle or a point to inspect its score. Arrows share a display scale and show raw score directions. Their lengths are clipped at the upper display limit. Trail segments connect saved solver states.</div>
+          <details class="inspector" id="particle-inspector" open>
+            <summary>Score decomposition <span id="particle-heading"></span></summary>
+            <div class="inspector-body">
+              <p id="particle-description"></p>
+              <div class="table-scroll"><table>
+                <thead><tr><th scope="col">Field</th><th scope="col">x</th><th scope="col">y</th><th scope="col">Magnitude</th></tr></thead>
+                <tbody id="vectors"></tbody>
+              </table></div>
+            </div>
+          </details>
+        </div>
+
+        <div class="method" id="method">
+          <div><h3>From scores to motion</h3><p>The score points up the log-density gradient. CFG adds a multiple of the class-posterior gradient to the unconditional score. At <i>w</i> = 0 the sampler is unconditional, at <i>w</i> = 1 it is conditional, and above 1 it extrapolates.</p></div>
+          <div class="equations">
+            <div data-tex="G_t=s_c-s_u,\qquad s_{\rm CFG}=s_u+wG_t=s_c+(w-1)G_t"></div>
+            <div data-tex="\frac{dx}{d\sigma}=-\sigma s_{\rm CFG},\qquad t=\sigma^2"></div>
+          </div>
+        </div>
+      </section>
+
+      <section id="distribution" aria-labelledby="distribution-title">
+        <div class="section-intro">
+          <h2 id="distribution-title">What distribution does CFG actually sample?</h2>
+          <p>At every noise level the guided score is the gradient of a tilted density. Both distributions start from the same tilt. Their difference traces what happens during the reverse flow.</p>
+        </div>
+        <div class="equation-strip" data-tex="\tilde p_t(x)=\frac{p_t(x\mid c)^w p_t(x)^{1-w}}{Z_t},\qquad q_t^{\rm CFG}=(\Phi^w_{T\to t})_\#\tilde p_T"></div>
+        <div class="explorer" id="distribution-explorer" aria-busy="true">
+          <div class="toolbar">
+            <div class="control-field"><span>Guidance strength <i>w</i></span><div class="segments" data-control="guidance" aria-label="Distribution guidance strength"></div></div>
+            <div class="control-field class-control"><span>Target class</span><div class="segments" data-control="class" aria-label="Distribution target class"></div></div>
+            <div class="scrub compare-control"><div><label for="distribution-frame">Noise level</label><output id="distribution-noise" for="distribution-frame"></output></div>
+              <input id="distribution-frame" type="range" min="0" max="32" value="16">
+            </div>
+          </div>
+          <p class="load-status" id="distribution-status" role="status">Scroll here to load the matched-initialization data.</p>
+          <div class="density-plots tripled">
+            <figure class="plot-card"><figcaption><div><strong>Theoretical tilt</strong><small>Normalized analytical density</small></div></figcaption><canvas id="tilt" role="img" aria-label="Heatmap of the theoretical tilted density"></canvas><div class="colorbar" id="tilt-color"></div></figure>
+            <figure class="plot-card"><figcaption><div><strong>Actual CFG</strong><small>PF-ODE sample density</small></div></figcaption><canvas id="actual" role="img" aria-label="Heatmap of actual guided sampler density"></canvas><div class="colorbar" id="actual-color"></div></figure>
+            <figure class="plot-card"><figcaption><div><strong>Density difference</strong><small>Actual minus theoretical</small></div></figcaption><canvas id="difference" role="img" aria-label="Signed density difference. Blue is underrepresented, red is overrepresented."></canvas><div class="colorbar" id="difference-color"></div></figure>
+          </div>
+          <div class="figure-note">All three maps share physical axes. Both densities use identical one-cell display smoothing. The signed map clips at the labeled limits. JS uses unsmoothed masses and an overflow bin.</div>
+          <div class="chart-card">
+            <div class="chart-heading"><div><h3>Jensen–Shannon divergence</h3><p id="baseline-note"></p></div><output id="js-value">—</output></div>
+            <div id="js-chart" class="chart" aria-label="Jensen–Shannon divergence through the reverse noise schedule"></div>
+          </div>
+        </div>
+      </section>
+
+      <section id="consistency" aria-labelledby="consistency-title">
+        <div class="section-intro">
+          <h2 id="consistency-title">Does CFG satisfy the Fokker–Planck equation?</h2>
+          <p>To track the guided sampler throughout the reverse process, the tilted family must have zero residual at every point and noise level. We test Lecture 6, slide 16 for heat diffusion in variance-time <i>t</i> = σ².</p>
+        </div>
+        <div class="equation-strip" data-tex="\mathcal R_t(x)=\tfrac{w(1-w)}{2}\left[\|G_t(x)\|^2-\mathbb E_{\tilde p_t}\|G_t\|^2\right]"></div>
+        <details class="lecture-details">
+          <summary>Derive the residual from the lecture equation</summary>
+          <p>Write <i>h</i><sub>t</sub> = p<sub>t</sub>(c | x) so that <i>G</i><sub>t</sub> = ∇ log <i>h</i><sub>t</sub>. The normalized heat-equation residual is the lecture’s left-hand side.</p>
+          <div class="equations">
+            <div data-tex="\mathcal R_t=w\partial_t\log h_t-ws_u\cdot G_t-\tfrac{w}{2}\Delta\log h_t-\tfrac{w^2}{2}\|G_t\|^2-Z_t'/Z_t"></div>
+            <div data-tex="\mathcal R_t=(\partial_t\tilde p_t-\tfrac12\Delta\tilde p_t)/\tilde p_t"></div>
+          </div>
+          <p>Subtracting the log heat equations for the conditional and unconditional densities cancels the Laplacian and score cross terms. The remaining spatial term is centered by the tilted expectation because the total mass is constant. The offline validation evaluates the displayed lecture terms independently.</p>
+        </details>
+        <div class="explorer" id="consistency-explorer" aria-busy="true">
+          <div class="toolbar">
+            <div class="control-field"><span>Guidance strength <i>w</i></span><div class="segments" data-control="guidance" aria-label="Consistency guidance strength"></div></div>
+            <div class="control-field class-control"><span>Target class</span><div class="segments" data-control="class" aria-label="Consistency target class"></div></div>
+            <div class="scrub compare-control"><div><label for="consistency-frame">Noise level</label><output id="consistency-noise" for="consistency-frame"></output></div>
+              <input id="consistency-frame" type="range" min="0" max="32" value="16">
+            </div>
+          </div>
+          <p class="load-status" id="consistency-status" role="status">Scroll here to load the Fokker–Planck data.</p>
+          <div class="residual-tools">
+            <span id="condition" class="condition"></span>
+            <div class="segments" aria-label="Residual type">
+              <button type="button" data-residual="normalized" aria-pressed="true">Normalized R</button>
+              <button type="button" data-residual="weighted" aria-pressed="false">Density-weighted F</button>
+            </div>
+            <label><input type="checkbox" id="fp-contours"> Clean contours</label>
+          </div>
+          <div class="density-plots paired">
+            <figure class="plot-card"><figcaption><div><strong>Squared guidance magnitude</strong><small>M = ‖G‖²</small></div></figcaption><canvas id="magnitude" tabindex="0" aria-label="Squared guidance magnitude. Click or use arrow keys to inspect a position."></canvas><div class="colorbar" id="magnitude-color"></div></figure>
+            <figure class="plot-card"><figcaption><div><strong>Fokker–Planck residual</strong><small id="residual-subtitle">R · normalized lecture condition</small></div></figcaption><canvas id="residual" tabindex="0" aria-label="Signed Fokker–Planck residual. Click or use arrow keys to inspect a position."></canvas><div class="colorbar" id="residual-color"></div></figure>
+          </div>
+          <div class="figure-note">Normalized R is masked where the smoothed tilt falls below 10⁻⁵ of its peak. Point queries still return exact pointwise scores there. Colors compress large magnitudes on an asinh scale with symmetric limits for signed values. Limits are shared across strengths at the selected noise and class.</div>
+          <div class="point-readout">
+            <h3>Selected position <output id="fp-point"></output></h3>
+            <dl id="fp-values"></dl>
+          </div>
+          <div class="chart-card">
+            <div class="chart-heading"><div><h3>Mean absolute residual</h3><p>Expectation under the tilted density, per unit variance-time</p></div><output id="fp-value">—</output></div>
+            <div id="fp-chart" class="chart" aria-label="Mean absolute Fokker–Planck residual through the reverse noise schedule"></div>
+          </div>
+        </div>
+        <p class="closing">A nonzero residual rules out agreement along the entire path. Its value describes an instantaneous deviation. The sampler comparison above measures how much of that deviation accumulates in the marginals.</p>
+      </section>
+    </div>
+  </main>
+  <footer id="references">
+    <div class="shell footer-inner">
+      <div><a class="brand" href="#top"><span class="brand-mark" aria-hidden="true">✳︎</span> Diffusion Lab</a><p>Exact Gaussian-mixture scores and CPU-only Heun integration.</p></div>
+      <div><h2>References &amp; implementation</h2><a href="https://arxiv.org/abs/2406.02507">Karras et al. · Autoguidance</a><a href="https://arxiv.org/abs/2207.12598">Ho &amp; Salimans · Classifier-Free Guidance</a><a href="./README.md">Methods, validation and reproduction</a><a href="./NOTICE.md">Dataset attribution and license</a></div>
+    </div>
+  </footer>
+</body>
+</html>

@@ -1,0 +1,53 @@
+# Geometry adapted from NVIDIA EDM2 toy_example.py.
+# Copyright (c) 2024, NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# Licensed under CC BY-NC-SA 4.0. See LICENSE and NOTICE.md.
+"""Reproduce the two seeded EDM2 trees using the original coordinate transform."""
+import numpy as np
+
+UPSTREAM = "4bf8162f601bcc09472ce8a32dd0cbe8889dc8fc"
+
+
+def trees(depth=6):
+    rng = np.random.RandomState(2)
+    origin = np.array([0.0030, 0.0325])
+    scale = np.array([1.3136, 1.3844])
+    result = []
+    for angle in (np.pi * 0.25, np.pi * 1.25):
+        weights, means, covariances, depths = [], [], [], []
+
+        def branch(level, position, direction):
+            if level >= 7:
+                return
+            axis = np.array([np.cos(direction), np.sin(direction)])
+            length = 0.292 * 0.8**level * (rng.randn() * 0.2 + 1)
+            thickness = 0.2 * 0.8**level / length
+            size = scale * length * 0.06
+            outer = np.outer(axis, axis)
+            covariance = (outer + (np.eye(2) - outer) * thickness**2) * np.outer(size, size)
+            for offset in np.linspace(0.07, 0.93, num=8):
+                weights.append(length * 0.5**level)
+                means.append((position + axis * length * offset) * scale)
+                covariances.append(covariance)
+                depths.append(level)
+            for sign in (1, -1):
+                branch(level + 1, position + axis * length,
+                       direction + sign * 0.7**level * (rng.randn() * 0.2 + 1))
+
+        branch(0, origin, angle)
+        keep = np.array(depths) <= depth
+        weights = np.array(weights)[keep]
+        result.append((weights / weights.sum(), np.array(means)[keep],
+                       np.array(covariances)[keep]))
+    return result
+
+
+def export(classes):
+    return {
+        "seed": 2, "upstreamCommit": UPSTREAM, "classPriors": {"A": 0.5, "B": 0.5},
+        "coordinates": "Upstream Cartesian x/y, y up, float64 parameters",
+        "components": [
+            {"class": name, "weight": float(w), "mean": m.tolist(), "covariance": c.tolist()}
+            for name, (weights, means, covariances) in zip("AB", classes)
+            for w, m, c in zip(weights, means, covariances)
+        ],
+    }
