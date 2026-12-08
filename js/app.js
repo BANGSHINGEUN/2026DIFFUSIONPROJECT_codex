@@ -1,6 +1,6 @@
 import {makeScoreQuery} from './math.js';
 import {makeDiversity} from './diversity.js';
-import {arrow, chart, cleanContours, clip, colorbar, drawFieldGrid, drawGaussianPrior, drawTrees, fieldColors, fieldGrid,
+import {arrow, chart, cleanContours, clip, colorbar, drawFieldGrid, drawGaussianPrior, drawScoreAddition, drawTrees, fieldColors, fieldGrid,
   grid, gridTicks, heatmap, marker, number, samplingViews, surface} from './plots.js';
 
 const $ = id => document.getElementById(id);
@@ -42,6 +42,7 @@ const state = {
 const canvases = [$('baseline'), $('guided')];
 const zoomBoxes = all('.zoom-box');
 const strengthSliders = all('[data-strength]');
+const noisePresets = all('[data-sampling-sigma]');
 const samplePlots = [];
 const fpPlots = [];
 const plotsBySection = {
@@ -67,6 +68,11 @@ function closest(frames, step) {
   return i;
 }
 
+function nearestNoiseStep(sigma) {
+  return manifest.displayFrames.reduce((best, step) =>
+    Math.abs(manifest.noise[step] - sigma) < Math.abs(manifest.noise[best] - sigma) ? step : best);
+}
+
 function pressed(selector, value, key) {
   all(selector).forEach(button => button.setAttribute('aria-pressed', button.dataset[key] === String(value)));
 }
@@ -87,11 +93,13 @@ function updateControls() {
   const i = closest(manifest.displayFrames, state.step);
   const j = closest(manifest.comparisonFrames, state.step);
   $('sampling-frame').value = i;
-  $('sampling-frame').setAttribute('aria-valuetext', 'Sampling step ' + manifest.displayFrames[i]);
   const saved = manifest.displayFrames[i];
-  $('sampling-noise').value = `σ = ${number(manifest.noise[saved])} · step ${saved}/${manifest.solver.steps}`;
+  const sigma = number(manifest.noise[saved]);
+  $('sampling-frame').setAttribute('aria-valuetext', `Noise sigma ${sigma}, sampling step ${saved} of ${manifest.solver.steps}`);
+  $('sampling-noise').value = `σ = ${sigma} · step ${saved}/${manifest.solver.steps}`;
+  for (const button of noisePresets) button.setAttribute('aria-pressed', String(saved === Number(button.dataset.step)));
   $('sampling-density-guide').textContent = i === 0
-    ? 'The dots start as a standard Gaussian. The 1σ circle has radius 1.'
+    ? 'The dots start as a standard Gaussian. The 1σ circle has radius 1. Orange outlines show the noisy target density.'
     : 'Orange outlines show the target class density at the current noise level.';
   for (const name of ['distribution', 'consistency']) {
     $(name + '-frame').value = j;
@@ -154,6 +162,7 @@ async function loadSelection() {
   for (const id of ['js-chart', 'fp-chart', 'vectors', 'fp-values', 'particle-description',
     'particle-heading', 'fp-point', 'condition', 'baseline-note', 'tilt-color', 'actual-color',
     'difference-color', 'magnitude-color', 'residual-color']) $(id).replaceChildren();
+  $('score-figure').hidden = true;
   $('js-value').value = $('fp-value').value = '—';
 
   const contours = manifest.samplingContours;
@@ -240,7 +249,7 @@ function renderSampling() {
   const view = {center: baseView.center, bound: baseView.bound / state.magnification};
   const frameMeta = manifest.samplingContours.frames[frame];
   let shapes = trees;
-  if (frame > 0 && frameMeta) {
+  if (frameMeta) {
     if (!samplingShapes[frame]) {
       const {offset, side} = frameMeta;
       const cells = samplingDensities.subarray(offset, offset + 2 * side ** 2);
@@ -263,8 +272,8 @@ function renderSampling() {
     samplePlots[panel] = plot;
     drawFieldGrid(plot, lattice);
     grid(plot, true, ticks);
+    drawTrees(plot, shapes, frameMeta ?? manifest.contours, state.target);
     if (frame === 0) drawGaussianPrior(plot, Math.sqrt(manifest.initialization.displayVariance));
-    else drawTrees(plot, shapes, frameMeta ?? manifest.contours, state.target);
     const values = trajectories[panel];
     const {ctx, x, y} = plot;
     const chosen = state.sample;
@@ -305,9 +314,16 @@ function renderSampling() {
   const vectors = query(location, sigma, state.target, w);
   $('score-inspector-label').textContent = panel ? 'Score decomposition' : 'Conditional score';
   $('particle-heading').textContent = id === null ? 'Free probe' : `Particle ${id + 1}`;
-  const formula = panel ? `sCFG = sc + (${w - 1})G.` : 'The flow uses the conditional score.';
-  $('particle-description').textContent = `${panel ? $('guided-title').textContent : 'Conditional flow'} · (x, y) = (${number(location[0])}, ${number(location[1])}) · w = ${w}. ${formula} ${sigma === 0 ? 'The reverse ODE has zero velocity at σ = 0.' : 'The raw score points along the reverse step. The same particle ID can occupy different positions across panels.'}`;
-  const labels = {conditional: 'Conditional · sᶜ', unconditional: 'Unconditional · sᵤ',
+  $('particle-description').textContent = `${panel ? $('guided-title').textContent : 'Conditional flow'} · (x, y) = (${number(location[0])}, ${number(location[1])}) · σ = ${number(sigma)} · w = ${w}. ${sigma === 0 ? 'The reverse ODE has zero velocity at σ = 0.' : 'Each score is evaluated at this point and noise level.'}`;
+  $('score-figure').hidden = panel === 0;
+  if (panel) {
+    const guidanceLength = drawScoreAddition($('score-diagram'), vectors, w);
+    $('score-gain').textContent = String(w - 1).replace('-', '−');
+    $('score-overlap').textContent = w === 0 ? 'CFG coincides with Unconditional at w = 0.'
+      : w === 1 ? 'CFG coincides with Conditional at w = 1.'
+      : guidanceLength < 3 ? 'Guidance is too small to see at this scale.' : '';
+  }
+  const labels = {unconditional: 'Unconditional · sᵤ', conditional: 'Conditional · sᶜ',
     guidance: 'Guidance · G', cfg: 'CFG · sCFG'};
   const rows = panel ? Object.keys(labels) : ['conditional'];
   $('vectors').innerHTML = rows.map(field => {
@@ -552,6 +568,27 @@ function connect() {
       setStep(frames[Number(slider.value)]);
     });
   }
+  for (const button of noisePresets) {
+    const step = nearestNoiseStep(Number(button.dataset.samplingSigma));
+    button.dataset.step = step;
+    button.title = `σ = ${number(manifest.noise[step])}`;
+    button.addEventListener('click', () => {
+      setPlaying(false);
+      setStep(step);
+    });
+  }
+  $('score-example').addEventListener('click', () => {
+    setPlaying(false);
+    const step = nearestNoiseStep(0.2);
+    const point = [0, 0.16];
+    const frame = closest(manifest.displayFrames, step);
+    const view = state.region ?? (state.autoZoom ? sampleBounds.auto[frame] : sampleBounds.full);
+    if (point.some((value, i) => Math.abs(value - view.center[i]) > view.bound / state.magnification)) {
+      fitSamplingView();
+    }
+    state.sample = {id: null, panel: 1, point};
+    setStep(step);
+  });
   for (const button of all('[data-overlay]')) button.addEventListener('click', () => {
     const key = button.dataset.overlay;
     if (state.overlays.has(key)) state.overlays.delete(key);
@@ -670,8 +707,7 @@ async function start() {
     const values = await binary(m.contours.file, 2 * m.contours.side ** 2);
     trees = cleanContours(values, m.contours);
     $('component-count').textContent = (2 * m.dataset.componentsPerClass).toLocaleString() + ' Gaussian components';
-    state.step = m.displayFrames.reduce((best, step) =>
-      Math.abs(m.noise[step] - 0.12) < Math.abs(m.noise[best] - 0.12) ? step : best);
+    state.step = nearestNoiseStep(0.12);
     connect();
     renderHero();
     await Promise.all([loadSelection(), loadDiversity()]);

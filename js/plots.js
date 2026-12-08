@@ -202,6 +202,57 @@ export function arrow(plot, point, v, color, scale, cap) {
   ctx.stroke();
 }
 
+export function drawScoreAddition(svg, {unconditional, conditional, cfg}, w) {
+  const origin = [0, 0];
+  const tips = [origin, unconditional, conditional, cfg];
+  const [minX, maxX] = d3.extent(tips, p => p[0]);
+  const [minY, maxY] = d3.extent(tips, p => p[1]);
+  const {width, height} = svg.viewBox.baseVal;
+  const scale = Math.min((width - 68) / Math.max(maxX - minX, 1e-8),
+    (height - 56) / Math.max(maxY - minY, 1e-8));
+  const x = value => width / 2 + (value - (minX + maxX) / 2) * scale;
+  const y = value => height / 2 - (value - (minY + maxY) / 2) * scale;
+
+  function place(selector, attributes) {
+    const element = svg.querySelector(selector);
+    for (const [key, value] of Object.entries(attributes)) element.setAttribute(key, value);
+    return element;
+  }
+
+  place('#score-axis-x', {y1: y(0), y2: y(0)});
+  place('#score-axis-y', {x1: x(0), x2: x(0)});
+  place('#score-axis-x-label', {y: y(0) - 6});
+  place('#score-axis-y-label', {x: x(0) + 6});
+  place('#score-origin', {cx: x(0), cy: y(0)});
+  const segments = [
+    ['unconditional', origin, unconditional], ['conditional', origin, conditional], ['cfg', origin, cfg, w <= 1],
+    ['guidance', unconditional, conditional], ['extra', conditional, cfg, w <= 1],
+  ];
+  for (const [name, from, to, coincident] of segments) {
+    const x1 = x(from[0]), y1 = y(from[1]), x2 = x(to[0]), y2 = y(to[1]);
+    const line = place(`[data-vector=${name}]`, {x1, y1, x2, y2});
+    line.classList.toggle('score-vector-hidden', coincident || Math.hypot(x2 - x1, y2 - y1) < 3);
+  }
+
+  const dx = x(conditional[0]) - x(unconditional[0]);
+  const dy = y(conditional[1]) - y(unconditional[1]);
+  const guidanceLength = Math.hypot(dx, dy);
+  function annotate(selector, from, to) {
+    const offset = 12 / Math.max(guidanceLength, 1);
+    return place(selector, {
+      x: (x(from[0]) + x(to[0])) / 2 - dy * offset,
+      y: (y(from[1]) + y(to[1])) / 2 + dx * offset,
+    });
+  }
+  const showExtra = (w - 1) * guidanceLength >= 15;
+  annotate('#score-guidance-label', unconditional, conditional).classList.toggle('score-vector-hidden', guidanceLength < 15);
+  const extraLabel = annotate('#score-extra-label', conditional, cfg);
+  extraLabel.textContent = `${w - 1}G`;
+  extraLabel.classList.toggle('score-vector-hidden', !showExtra);
+  place('#score-cfg-label', {x: x(cfg[0]), y: y(cfg[1]) - 10}).classList.toggle('score-vector-hidden', !showExtra);
+  return guidanceLength;
+}
+
 const cream = [250, 248, 238], negative = [48, 110, 166], positive = [180, 68, 49];
 const forest = [31, 91, 70], masked = [242, 242, 235];
 

@@ -105,6 +105,7 @@ def run(url, executable):
         page.locator("#baseline").focus()
         page.keyboard.press("ArrowRight")
         expect(page.locator("#score-inspector-label")).to_have_text("Conditional score")
+        expect(page.locator("#score-figure")).to_be_hidden()
         expect(page.locator("#vectors tr")).to_have_count(1)
         expect(page.locator("#vectors")).to_contain_text("Conditional")
         assert "sCFG" not in text("#particle-description")
@@ -114,6 +115,9 @@ def run(url, executable):
         expect(page.locator("#particle-heading")).to_have_text("Particle 4")
         expect(page.locator("#score-inspector-label")).to_have_text("Score decomposition")
         expect(page.locator("#vectors tr")).to_have_count(4)
+        expect(page.locator("#score-figure")).to_be_visible()
+        expect(page.locator("#score-overlap")).to_have_text("CFG coincides with Conditional at w = 1.")
+        expect(page.locator('[data-vector="extra"]')).to_be_hidden()
         assert text("#particle-description") != before
         choose(sampling, "Final")
         assert "σ = 0" in text("#sampling-noise")
@@ -179,6 +183,7 @@ def run(url, executable):
         strength(consistency, 0)
         ready()
         expect(page.locator("#guided-title")).to_have_text("Unconditional flow")
+        expect(page.locator("#score-overlap")).to_have_text("CFG coincides with Unconditional at w = 0.")
         expect(page.locator("#condition")).to_contain_text("R ≡ 0")
         for section in sections:
             expect(section.get_by_role("button", name="Class B")).to_have_attribute("aria-pressed", "true")
@@ -276,6 +281,34 @@ def run(url, executable):
         choose(sampling, "Fit view")
         expect(sampling.locator("#sampling-zoom")).to_have_value("1")
         expect(sampling.locator("#sampling-frame")).to_have_value("4")
+
+        strength(sampling, 4)
+        ready()
+        choose(sampling, "Blurred")
+        noise = sampling.get_by_role("slider", name="Noise level σ")
+        expect(noise).to_have_attribute("aria-valuetext", re.compile(r"^Noise sigma 0\.20"))
+        expect(sampling.get_by_role("button", name="Blurred")).to_have_attribute("aria-pressed", "true")
+        blurred = guided.evaluate("canvas => canvas.toDataURL()")
+        choose(sampling, "Sharp")
+        expect(noise).to_have_attribute("aria-valuetext", re.compile(r"^Noise sigma 0\.020"))
+        expect(sampling.get_by_role("button", name="Blurred")).to_have_attribute("aria-pressed", "false")
+        expect(sampling.get_by_role("button", name="Sharp")).to_have_attribute("aria-pressed", "true")
+        assert guided.evaluate("canvas => canvas.toDataURL()") != blurred
+        expect(page.locator("#particle-description")).to_contain_text("σ = 0.0205")
+        choose(sampling, "Example point")
+        expect(noise).to_have_attribute("aria-valuetext", re.compile(r"^Noise sigma 0\.20"))
+        expect(page.locator("#particle-heading")).to_have_text("Free probe")
+        expect(page.locator("#score-gain")).to_have_text("3")
+        diagram = page.locator("#score-diagram").evaluate("""svg => Object.fromEntries(
+          [...svg.querySelectorAll('[data-vector]')].map(line => [line.dataset.vector,
+            ['x1', 'y1', 'x2', 'y2'].map(key => Number(line.getAttribute(key)))]))""")
+        for field, next_segment in [("unconditional", "guidance"), ("conditional", "extra")]:
+            np.testing.assert_allclose(diagram[field][2:], diagram[next_segment][:2])
+        np.testing.assert_allclose(diagram["guidance"][2:], diagram["conditional"][2:])
+        np.testing.assert_allclose(diagram["extra"][2:], diagram["cfg"][2:])
+        g, extra = np.array(diagram["guidance"]), np.array(diagram["extra"])
+        assert np.linalg.norm(g[2:] - g[:2]) > 3
+        np.testing.assert_allclose(extra[2:] - extra[:2], 3 * (g[2:] - g[:2]), atol=1e-9)
 
         page.set_viewport_size({"width": 390, "height": 844})
         page.reload(wait_until="networkidle")
