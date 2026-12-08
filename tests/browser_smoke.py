@@ -271,18 +271,33 @@ def run(url, executable):
 
         strength(sampling, 4)
         ready()
+        page.evaluate("window.plotStrokes.length = 0")
         choose(sampling, "Final")
         noise = sampling.get_by_role("slider", name="Sampling time")
         final_frame = noise.input_value()
         original = guided.evaluate("canvas => canvas.toDataURL()")
         js_value = text("#js-value")
+
+        def target_outlines():
+            return page.evaluate("""window.plotStrokes.filter(({color}) => color.startsWith('rgba(166, 89, 54,'))
+              .map(({start, end}) => [start, end])""")
+
+        clean_outlines = target_outlines()
+        assert len(clean_outlines) == 3
+        page.evaluate("window.plotStrokes.length = 0")
         choose(sampling, "0.2")
         ready()
         expect(noise).to_have_value(final_frame)
+        expect(sampling.locator("#sampling-density-guide")).to_contain_text("at the chosen target noise")
         expect(sampling.get_by_role("button", name="0.2", exact=True)).to_have_attribute("aria-pressed", "true")
         assert text("#js-value") == js_value
         assert guided.evaluate("canvas => canvas.toDataURL()") != original
+        blurred_outlines = target_outlines()
+        assert len(blurred_outlines) == 3 and blurred_outlines != clean_outlines
+        page.evaluate("window.plotStrokes.length = 0")
         noise.fill("28")
+        assert target_outlines() != blurred_outlines
+        expect(sampling.locator("#sampling-density-guide")).to_contain_text("at the current noise level")
         expect(noise).to_have_attribute("aria-valuetext", re.compile(r"^Time 0\.0149"))
         expect(sampling.get_by_role("button", name="0.2", exact=True)).to_have_attribute("aria-pressed", "true")
         choose(sampling, "0.02")
@@ -331,6 +346,7 @@ def run(url, executable):
         for color in stronger:
             np.testing.assert_allclose(delta(zoomed, color), delta(stronger, color), atol=1e-9)
         choose(sampling, "Fit view")
+        full_outlines = target_outlines()
         highlighted_fields()
         readout = page.locator("#probe-values strong").all_inner_texts()
         page.evaluate("window.fieldWindows.length = 0")
@@ -338,6 +354,7 @@ def run(url, executable):
         expect(sampling.get_by_role("button", name="Density region")).to_have_attribute("aria-pressed", "true")
         expect(sampling.locator("#field-view-caption")).to_contain_text("Density region")
         expect(noise).to_have_value("28")
+        assert len(full_outlines) == 3 and target_outlines() == full_outlines
         assert page.locator("#probe-values strong").all_inner_texts() == readout
         expect(page.locator("#probe-values")).to_contain_text("hidden")
         assert not page.evaluate("window.fieldWindows.length")

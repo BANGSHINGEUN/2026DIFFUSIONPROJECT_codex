@@ -1,7 +1,7 @@
 import {makeScoreQuery} from './math.js';
 import {makeDiversity} from './diversity.js';
 import {arrow, chart, cleanContours, clip, colorbar, densityFieldMask, drawFieldGrid, drawGaussianPrior, drawTrees,
-  fieldColors, fieldGrid, grid, gridTicks, heatmap, marker, number, samplingViews, surface} from './plots.js';
+  fieldColors, fieldGrid, grid, gridTicks, heatmap, marker, number, samplingDensityAt, samplingViews, surface} from './plots.js';
 
 const $ = id => document.getElementById(id);
 const all = selector => [...document.querySelectorAll(selector)];
@@ -53,8 +53,9 @@ const plotsBySection = {
   consistency: [$('magnitude'), $('residual')],
 };
 let manifest, targetProfiles, query, trees, selection, diversity, pending = 0, samplingTicket = 0, activePlotFrame = -1;
-let cleanDensity, densityFrames, fieldViewTicket = 0;
-const targetShapes = new Map();
+let samplingDensityFrames;
+const targetDensities = new Map();
+const samplingContourCache = new Map();
 let compareRequested = false;
 const scoreCache = new Map();
 let resizeRequest, playbackRequest, sampleBounds, samplePlot;
@@ -100,8 +101,9 @@ function updateControls() {
   $('sampling-frame').setAttribute('aria-valuetext', `Time ${time}, sampling step ${saved} of ${manifest.solver.steps}`);
   $('sampling-noise').value = `t = ${time} · step ${saved}/${manifest.solver.steps}`;
   $('sampling-density-guide').textContent = i === 0
-    ? 'The dots start as a standard Gaussian. The 1σ circle has radius 1. Orange outlines show the target at t = 0.'
-    : 'Orange outlines show the fixed target class density at t = 0.';
+    ? 'The dots start as a standard Gaussian. The 1σ circle has radius 1. Orange outlines show the noisy target class density.'
+    : sigma === 0 ? 'Orange outlines show the target class density at the chosen target noise.'
+      : 'Orange outlines show the target class density at the current noise level.';
   for (const name of ['distribution', 'consistency']) {
     $(name + '-frame').value = j;
     $(name + '-frame').setAttribute('aria-valuetext', 'Noise sigma ' + number(manifest.noise[manifest.comparisonFrames[j]]));
@@ -182,10 +184,12 @@ async function loadSampling() {
   try {
     const [reference, unguided, guided, densities] = await Promise.all([
       binary(trajectory(1), length), binary(trajectory(0), length), binary(trajectory(ready.w), length),
-      targetShapes.has(spread) ? null : binary(contourMeta.file, 2 * contourMeta.side ** 2)]);
+      targetDensities.has(spread) ? null : binary(contourMeta.file, 2 * contourMeta.side ** 2)]);
     if (ticket !== samplingTicket) return;
-    if (densities) targetShapes.set(spread, cleanContours(densities, contourMeta));
-    Object.assign(ready, {trajectory: guided, contourMeta, shapes: targetShapes.get(spread), spread});
+    if (densities) targetDensities.set(spread, {sigma: spread, meta: contourMeta, values: densities});
+    const densityFrames = spread ? [targetDensities.get(spread),
+      ...samplingDensityFrames.filter(frame => frame.sigma > spread)] : samplingDensityFrames;
+    Object.assign(ready, {trajectory: guided, densityFrames, spread});
     sampleBounds = samplingViews([reference, unguided], manifest.particles, manifest.displayFrames.length,
       Math.sqrt(manifest.initialization.displayVariance));
     if (state.sample.id === null && state.sample.point === null) {
@@ -270,42 +274,23 @@ function drawSamplingScores(plot, point, fields, names, limit, highlight = false
   }
 }
 
-async function setFieldView(view) {
-  const ticket = ++fieldViewTicket;
-  const note = $('density-field-status');
-  note.textContent = '';
-  if (view === 'density' && !densityFrames) {
-    const profile = manifest.samplingContours;
-    const button = document.querySelector('[data-field-view=density]');
-    button.disabled = true;
-    note.textContent = 'Loading density contours…';
-    try {
-      const values = await binary(profile.file, profile.length);
-      densityFrames = [{sigma: 0, meta: manifest.contours, values: cleanDensity}];
-      profile.frames.forEach((meta, i) => {
-        if (meta) densityFrames.push({sigma: manifest.noise[manifest.displayFrames[i]], meta, values});
-      });
-      densityFrames.sort((a, b) => a.sigma - b.sigma);
-    } catch (error) {
-      if (ticket === fieldViewTicket) note.textContent = `Could not load density contours. ${error.message}`;
-      return;
-    } finally {
-      button.disabled = false;
-    }
+function samplingDensity(frame, effectiveSigma) {
+  const key = `${selection.spread}:${frame}`;
+  if (!samplingContourCache.has(key)) {
+    const density = samplingDensityAt(selection.densityFrames, effectiveSigma);
+    samplingContourCache.set(key, {...density, contours: density.contours ?? cleanContours(density.values, density.meta)});
+    if (samplingContourCache.size > 10) samplingContourCache.delete(samplingContourCache.keys().next().value);
   }
-  if (ticket !== fieldViewTicket) return;
-  note.textContent = '';
-  state.fieldView = view;
-  pressed('[data-field-view]', view, 'fieldView');
-  renderSampling();
+  return samplingContourCache.get(key);
 }
 
 function renderSampling() {
   if (!selection?.trajectory) return;
-  const {trajectory, shapes, contourMeta, spread} = selection;
+  const {trajectory, spread} = selection;
   const frame = closest(manifest.displayFrames, state.step);
   const sigma = manifest.noise[manifest.displayFrames[frame]];
   const effectiveSigma = Math.hypot(sigma, spread);
+  const density = samplingDensity(frame, effectiveSigma);
   const baseView = state.region ?? (state.autoZoom ? sampleBounds.auto[frame] : sampleBounds.full);
   const view = {center: baseView.center, bound: baseView.bound / state.magnification};
   const plot = surface(sampleCanvas, view.bound, {square: true, center: view.center});
@@ -313,7 +298,7 @@ function renderSampling() {
   const pixels = plot.right - plot.left;
   const useDensity = state.fieldView === 'density';
   const lattice = fieldGrid(view, pixels, sampleBounds.full.bound / view.bound, useDensity);
-  const inRegion = useDensity ? densityFieldMask(densityFrames, effectiveSigma, 0.35 * lattice.spacing) : null;
+  const inRegion = useDensity ? densityFieldMask(density, 0.35 * lattice.spacing) : null;
   const limit = useDensity ? 1.5 * lattice.spacing * plot.unit : Infinity;
   const start = frame * manifest.particles * 2;
   const particles = trajectory.subarray(start, start + 2 * manifest.particles);
@@ -324,7 +309,7 @@ function renderSampling() {
   const fieldsToDraw = scoreFields.filter(field => state.overlays.has(field));
   if (!inRegion) drawFieldGrid(plot, lattice);
   grid(plot, true, gridTicks(plot));
-  drawTrees(plot, shapes, contourMeta, state.target);
+  drawTrees(plot, density.contours, density.meta, state.target);
   if (frame === 0) drawGaussianPrior(plot, Math.sqrt(manifest.initialization.displayVariance));
   const {id, point} = state.sample;
   const location = id === null ? point : positions(trajectory, frame, id);
@@ -623,7 +608,9 @@ function connect() {
   }
   $('target-noise-control').hidden = Object.keys(targetProfiles).length === 0;
   for (const button of all('[data-field-view]')) button.addEventListener('click', () => {
-    setFieldView(button.dataset.fieldView);
+    state.fieldView = button.dataset.fieldView;
+    pressed('[data-field-view]', state.fieldView, 'fieldView');
+    renderSampling();
   });
   $('score-example').addEventListener('click', () => {
     setPlaying(false);
@@ -753,9 +740,18 @@ async function start() {
     manifest = m;
     targetProfiles = profiles;
     query = makeScoreQuery(d);
-    cleanDensity = await binary(m.contours.file, 2 * m.contours.side ** 2);
+    const profile = m.samplingContours;
+    const [cleanDensity, temporalDensity] = await Promise.all([
+      binary(m.contours.file, 2 * m.contours.side ** 2), binary(profile.file, profile.length),
+    ]);
     trees = cleanContours(cleanDensity, m.contours);
-    targetShapes.set(0, trees);
+    const clean = {sigma: 0, meta: m.contours, values: cleanDensity, contours: trees};
+    targetDensities.set(0, clean);
+    samplingDensityFrames = [clean];
+    profile.frames.forEach((meta, i) => {
+      if (meta) samplingDensityFrames.push({sigma: m.noise[m.displayFrames[i]], meta, values: temporalDensity});
+    });
+    samplingDensityFrames.sort((a, b) => a.sigma - b.sigma);
     $('component-count').textContent = (2 * m.dataset.componentsPerClass).toLocaleString() + ' Gaussian components';
     state.step = nearestNoiseStep(0.12);
     connect();

@@ -53,8 +53,6 @@ h2{font:570 clamp(31px,4.15vw,55px)/1.05 var(--serif);color:var(--deep);letter-s
 .segments button{background:transparent;border:1px solid transparent;border-radius:4px;padding:3px 10px;min-width:32px;line-height:24px;font-size:12px;font-weight:700;white-space:nowrap}
 .segments button:hover{background:#e3e8dc}
 .segments button[aria-pressed=true]{background:var(--green);color:white;border-color:var(--green)}
-.field-status{margin:4px 0 0;color:var(--muted);font-size:11px}
-.field-status:empty{display:none}
 .score-key{padding:12px 19px;border-bottom:1px solid var(--line);background:#fffefa}
 .score-definitions{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:7px}
 .score-definition{--field:var(--conditional);padding:6px 10px;border:1px solid #e0e2d8;border-left:3px solid #dedfd3;border-radius:5px;background:#fffefa;color:var(--muted);font-size:13px;text-align:left}

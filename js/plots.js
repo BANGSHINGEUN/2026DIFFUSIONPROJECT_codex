@@ -89,32 +89,51 @@ export function fieldGrid(view, pixels, zoom, dense = false) {
   return {xs: axis(view.center[0]), ys: axis(view.center[1]), spacing};
 }
 
-function relativeDensity({meta, values}, label, x, y) {
-  const {side, bound, levels, offset = 0} = meta;
+function rasterDensity({meta, values}, label, x, y) {
+  const {side, bound, offset = 0} = meta;
+  if (Math.abs(x) > bound || Math.abs(y) > bound) return 0;
   const factor = side / (2 * bound);
-  const px = (x + bound) * factor - 0.5, py = (y + bound) * factor - 0.5;
-  const col = Math.floor(px), row = Math.floor(py);
-  if (col < 0 || col >= side - 1 || row < 0 || row >= side - 1) return 0;
+  const index = value => Math.max(0, Math.min(side - 1, (value + bound) * factor - 0.5));
+  const px = index(x), py = index(y);
+  const col = Math.min(side - 2, Math.floor(px)), row = Math.min(side - 2, Math.floor(py));
   const i = offset + label * side ** 2 + row * side + col;
   const fx = px - col, fy = py - row;
   const low = values[i] * (1 - fx) + values[i + 1] * fx;
   const high = values[i + side] * (1 - fx) + values[i + side + 1] * fx;
-  return (low * (1 - fy) + high * fy) / levels[label].at(-1);
+  return low * (1 - fy) + high * fy;
 }
 
-export function densityFieldMask(frames, sigma, margin) {
+export function samplingDensityAt(frames, sigma) {
   const next = frames.findIndex(frame => frame.sigma >= sigma);
-  const upper = frames[next < 0 ? frames.length - 1 : next];
-  const lower = frames[Math.max(0, (next < 0 ? frames.length : next) - 1)];
-  const weight = upper === lower ? 0 : (sigma - lower.sigma) / (upper.sigma - lower.sigma);
+  if (next === -1) return frames.at(-1);
+  const upper = frames[next];
+  if (next === 0 || upper.sigma === sigma) return upper;
+  const lower = frames[next - 1];
+  const weight = (sigma - lower.sigma) / (upper.sigma - lower.sigma);
+  const mix = (a, b) => a + weight * (b - a);
+  const {side, bound} = upper.meta;
+  const levels = lower.meta.levels.map((row, label) =>
+    row.map((value, i) => mix(value, upper.meta.levels[label][i])));
+  const spacing = 2 * bound / side;
+  const axis = Array.from({length: side}, (_, i) => (i + 0.5) * spacing - bound);
+  const values = new Float32Array(2 * side ** 2);
+  for (const label of [0, 1]) {
+    let i = label * side ** 2;
+    for (const y of axis) {
+      for (const x of axis) {
+        values[i++] = mix(rasterDensity(lower, label, x, y), rasterDensity(upper, label, x, y));
+      }
+    }
+  }
+  return {sigma, meta: {side, bound, levels}, values};
+}
+
+export function densityFieldMask(density, margin) {
   // Probe the contour and its neighborhood in data coordinates, rather than broadening the scores.
   const offsets = [[0, 0], ...[margin / 2, margin].flatMap(radius =>
     Array.from({length: 8}, (_, i) => [radius * Math.cos(i * Math.PI / 4), radius * Math.sin(i * Math.PI / 4)]))];
-  return ([x, y]) => offsets.some(([dx, dy]) => [0, 1].some(label => {
-    const a = relativeDensity(lower, label, x + dx, y + dy);
-    const value = weight ? a + weight * (relativeDensity(upper, label, x + dx, y + dy) - a) : a;
-    return value >= 1;
-  }));
+  return ([x, y]) => offsets.some(([dx, dy]) => [0, 1].some(label =>
+    rasterDensity(density, label, x + dx, y + dy) >= density.meta.levels[label].at(-1)));
 }
 
 export function drawFieldGrid(plot, {xs, ys}) {
@@ -164,8 +183,10 @@ export function grid(plot, labels = true, {xs, ys} = gridTicks(plot)) {
 
 export function cleanContours(values, meta) {
   const cells = meta.side ** 2;
-  return meta.levels.map((levels, index) => d3.contours().size([meta.side, meta.side])
-    .thresholds(levels)(values.subarray(index * cells, (index + 1) * cells)));
+  return meta.levels.map((levels, index) => {
+    const start = (meta.offset ?? 0) + index * cells;
+    return d3.contours().size([meta.side, meta.side]).thresholds(levels)(values.subarray(start, start + cells));
+  });
 }
 
 export function drawGaussianPrior(plot, std) {

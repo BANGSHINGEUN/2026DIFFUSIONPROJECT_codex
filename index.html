@@ -73,7 +73,6 @@
                 <button type="button" data-field-view="full" aria-pressed="true" aria-controls="guided">Full grid</button>
                 <button type="button" data-field-view="density" aria-pressed="false" aria-controls="guided">Density region</button>
               </div>
-              <p id="density-field-status" class="field-status" role="status"></p>
             </div>
           </div>
           <div class="score-key">
@@ -133,7 +132,7 @@
             </div>
           </figure>
           <div class="figure-note" id="sampling-plot-guide">
-            <span id="sampling-density-guide">Orange outlines show the fixed target class density at t = 0.</span>
+            <span id="sampling-density-guide">Orange outlines show the target class density at the current noise level.</span>
             Drag a box to zoom or click a point to probe its score. All arrows use 1 score unit = 1 px.
             <button type="button" id="score-example" aria-controls="guided">Example point</button>
             <p class="probe-readout"><strong id="particle-heading"></strong> <span id="particle-description"></span></p>
