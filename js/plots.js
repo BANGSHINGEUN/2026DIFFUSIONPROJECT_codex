@@ -1,6 +1,6 @@
 const d3 = globalThis.d3;
 const INT = new Intl.NumberFormat('en', {maximumSignificantDigits: 3});
-export const fieldColors = {conditional: '#299765', unconditional: '#CB6255', guidance: '#305F94', cfg: '#9865C4'};
+export const fieldColors = {conditional: '#299765', unconditional: '#CB6255', cfg: '#9865C4'};
 const sequential = '#35624e', orange = '#a46140';
 
 export function number(value) {

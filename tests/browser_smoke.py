@@ -45,8 +45,9 @@ def run(url, executable):
         distribution.scroll_into_view_if_needed()
         ready()
         page.evaluate("window.scrollTo(0, 0)")
-        expect(sampling.locator(".score-key .katex")).to_have_count(5)
-        expect(sampling.locator(".score-key button[data-overlay]")).to_have_count(4)
+        expect(sampling.locator(".score-key .katex")).to_have_count(4)
+        expect(sampling.locator(".score-key button[data-overlay]")).to_have_count(3)
+        expect(sampling.get_by_role("button", name="Guidance", exact=True)).to_have_count(0)
         expect(sampling.locator(".toolbar [data-overlay]")).to_have_count(0)
         expect(page.locator("#condition")).to_have_text("Nonzero residual detected")
         expect(sampling.locator("canvas")).to_have_count(1)
@@ -308,14 +309,11 @@ def run(url, executable):
         expect(noise).to_have_value("28")
         expect(page.locator("#particle-heading")).to_have_text("Free probe")
         choose(sampling, "Unconditional flow")
-        choose(sampling, "Guidance")
-        assert page.evaluate("window.plotStrokes.some(s => s.color === '#305f94' && s.dashed)")
         page.evaluate("window.plotStrokes.length = 0")
         choose(sampling, "CFG flow")
         def highlighted_fields():
             return page.evaluate("""() => Object.fromEntries(window.plotStrokes.splice(0)
-              .filter(({width, color, dashed}) => Math.abs(width - 2.2) < 1e-5
-                && dashed === ['#305f94', '#9865c4'].includes(color))
+              .filter(({width, dashed}) => Math.abs(width - 2.2) < 1e-5 && !dashed)
               .map(({color, start, end}) => [color, {start, end}]))""")
 
         def delta(arrows, color):
@@ -328,21 +326,26 @@ def run(url, executable):
           const manifest = await (await fetch('./data/manifest.json')).json();
           return Math.hypot(manifest.noise[manifest.displayFrames[28]], .02);
         }""")
-        c, _, u, g = gmm.fields(np.array([[0.15, -0.30]]), sigma, 0)
-        uncond, cond, guide = [score * [1, -1] for score in (u[0, :2], c[0, 1:3], g[0])]
-        for color, score in [("#cb6255", uncond), ("#299765", cond),
-                             ("#305f94", 4 * guide), ("#9865c4", uncond + 4 * guide)]:
+        c, _, u, _ = gmm.fields(np.array([[0.15, -0.30]]), sigma, 0)
+        uncond, cond = [score * [1, -1] for score in (u[0, :2], c[0, 1:3])]
+        for color, score in [("#cb6255", uncond), ("#299765", cond), ("#9865c4", 4 * cond - 3 * uncond)]:
             np.testing.assert_allclose(delta(field, color), score, rtol=1e-9, atol=1e-9)
         assert all(vector["start"] == field["#cb6255"]["start"] for vector in field.values())
         assert len(addition) == 1 and addition[0]["start"] == field["#cb6255"]["end"]
         np.testing.assert_allclose(addition[0]["end"], field["#9865c4"]["end"], atol=1e-9)
+        np.testing.assert_allclose(field["#299765"]["end"], np.add(addition[0]["start"],
+            np.subtract(addition[0]["end"], addition[0]["start"]) / 4), atol=1e-9)
+        for weight, reference in [(0, "#cb6255"), (1, "#299765")]:
+            strength(sampling, weight)
+            ready()
+            coincident = highlighted_fields()
+            assert coincident["#9865c4"] == coincident[reference]
         strength(sampling, 8)
         ready()
         stronger = highlighted_fields()
         assert stronger["#cb6255"] == field["#cb6255"]
         assert stronger["#299765"] == field["#299765"]
-        np.testing.assert_allclose(delta(stronger, "#305f94"), 2 * delta(field, "#305f94"), atol=1e-9)
-        np.testing.assert_allclose(delta(stronger, "#9865c4"), uncond + 8 * (cond - uncond), atol=1e-9)
+        np.testing.assert_allclose(delta(stronger, "#9865c4"), 8 * cond - 7 * uncond, atol=1e-9)
         expect(noise).to_have_value("28")
         sampling.get_by_role("slider", name="Zoom", exact=True).fill("2")
         zoomed = highlighted_fields()
@@ -364,7 +367,7 @@ def run(url, executable):
         limit = float(re.search(r"≤ ([\d.]+) px", text("#field-view-caption")).group(1))
         grid_size = int(re.search(r"(\d+) per axis", text("#field-view-caption")).group(1))
         vectors = page.evaluate("""window.plotStrokes.filter(({color, width, dashed}) =>
-          color === '#9865c4' && width < 2 && dashed).map(({start, end}) => [start, end])""")
+          color === '#9865c4' && width < 2 && !dashed).map(({start, end}) => [start, end])""")
         assert vectors
         for start, end in vectors:
             assert np.linalg.norm(np.subtract(end, start)) <= limit + 0.1
@@ -374,21 +377,20 @@ def run(url, executable):
         assert final_grid > grid_size
         expect(sampling.locator("#field-view-caption")).to_contain_text(f"≤ {limit:g} px")
         final_count = page.evaluate("""window.plotStrokes.filter(({color, width, dashed}) =>
-          color === '#9865c4' && width < 2 && dashed).length""")
+          color === '#9865c4' && width < 2 && !dashed).length""")
         assert 0 < final_count < len(vectors)
         noise.fill("28")
         page.evaluate("window.plotStrokes.length = 0")
         choose(sampling, "Full grid")
         assert not page.evaluate("window.fieldWindows.length")
         assert page.evaluate("""limit => window.plotStrokes.some(({color, width, dashed, start, end}) =>
-          color === '#9865c4' && width < 2 && dashed
+          color === '#9865c4' && width < 2 && !dashed
             && Math.hypot(end[0] - start[0], end[1] - start[1]) > limit)""", limit)
         expect(noise).to_have_value("28")
         assert highlighted_fields() == stronger
         choose(sampling, "CFG flow")
-        assert "#305f94" in highlighted_fields()
-        choose(sampling, "Guidance")
         assert page.evaluate("window.plotStrokes.every(stroke => !stroke.dashed)")
+        assert set(highlighted_fields()) == {"#299765", "#cb6255"}
         choose(sampling, "Play sampling animation")
         choose(sampling, "0.2")
         ready()

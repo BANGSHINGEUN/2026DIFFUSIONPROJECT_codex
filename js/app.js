@@ -45,7 +45,7 @@ const sampleCanvas = $('guided');
 const zoomBox = $('sampling-zoom-box');
 const strengthSliders = all('[data-strength]');
 const scoreFields = Object.keys(fieldColors);
-const scoreLabels = {unconditional: 'Unconditional', conditional: 'Conditional', guidance: 'Guidance', cfg: 'CFG'};
+const scoreLabels = {unconditional: 'Unconditional', conditional: 'Conditional', cfg: 'CFG'};
 const fpPlots = [];
 const plotsBySection = {
   sampling: [sampleCanvas],
@@ -258,25 +258,18 @@ function tracePath(plot, values, frame, particle) {
   }
 }
 
-function probeScore(fields, name) {
-  return name === 'guidance' ? fields.guidance.map(value => state.w * value) : fields[name];
-}
-
 function drawSamplingScores(plot, point, fields, names, limit, highlight = false) {
-  if (highlight && ['unconditional', 'guidance', 'cfg'].every(name =>
-    names.includes(name) && Math.hypot(...probeScore(fields, name)) <= limit)) {
-    arrow(plot, point, probeScore(fields, 'guidance'), '#7295b9', {
+  if (highlight && names.length === scoreFields.length && names.every(name => Math.hypot(...fields[name]) <= limit)) {
+    const end = state.w > 1 ? fields.cfg : fields.conditional;
+    const line = end.map((value, axis) => value - fields.unconditional[axis]);
+    arrow(plot, point, line, '#7295b9', {
       offset: fields.unconditional, dash: [2, 3], highlight: true, head: false,
     });
   }
   for (const name of names) {
-    const guide = name === 'guidance';
-    const vector = probeScore(fields, name);
+    const vector = fields[name];
     if (Math.hypot(...vector) > limit) continue;
-    arrow(plot, point, vector, fieldColors[name], {
-      dash: guide ? [2, 1.5] : name === 'cfg' ? [3, 2] : null,
-      highlight,
-    });
+    arrow(plot, point, vector, fieldColors[name], {highlight});
   }
 }
 
@@ -356,7 +349,7 @@ function renderSampling() {
   $('particle-heading').textContent = id === null ? 'Free probe' : `Particle ${id + 1}`;
   $('particle-description').textContent = `· (x, y) = (${number(location[0])}, ${number(location[1])}) · w = ${state.w}`;
   $('probe-values').innerHTML = fieldsToDraw.map(name => {
-    const norm = Math.hypot(...probeScore(fields, name));
+    const norm = Math.hypot(...fields[name]);
     const hidden = probeInRegion && norm <= limit ? '' : '<small>hidden</small>';
     return `<li style="--probe-color:${fieldColors[name]}">${scoreLabels[name]} <strong>${number(norm)}</strong>${hidden}</li>`;
   }).join('');

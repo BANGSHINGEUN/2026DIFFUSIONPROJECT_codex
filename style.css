@@ -1,6 +1,6 @@
 @font-face{font-family:Fraunces;src:url("./vendor/fraunces.woff2") format("woff2");font-display:swap;font-weight:100 900}
 @font-face{font-family:"DM Sans";src:url("./vendor/dm-sans.woff2") format("woff2");font-display:swap;font-weight:100 1000}
-:root{color-scheme:light;--page:#faf9f5;--paper:#fffefa;--ink:#222b25;--muted:#586359;--green:#244f3e;--deep:#173a2d;--soft:#e6eee5;--line:#dedfd3;--orange:#b9673f;--serif:Fraunces,Georgia,serif;--sans:"DM Sans",system-ui,sans-serif;--conditional:#299765;--unconditional:#CB6255;--guidance:#305F94;--cfg:#9865C4}
+:root{color-scheme:light;--page:#faf9f5;--paper:#fffefa;--ink:#222b25;--muted:#586359;--green:#244f3e;--deep:#173a2d;--soft:#e6eee5;--line:#dedfd3;--orange:#b9673f;--serif:Fraunces,Georgia,serif;--sans:"DM Sans",system-ui,sans-serif;--conditional:#299765;--unconditional:#CB6255;--cfg:#9865C4}
 *{box-sizing:border-box}
 html{scroll-behavior:smooth;scroll-padding-top:86px}
 body{margin:0;color:var(--ink);background:var(--page);font:15px/1.55 var(--sans)}
@@ -54,10 +54,9 @@ h2{font:570 clamp(31px,4.15vw,55px)/1.05 var(--serif);color:var(--deep);letter-s
 .segments button:hover{background:#e3e8dc}
 .segments button[aria-pressed=true]{background:var(--green);color:white;border-color:var(--green)}
 .score-key{padding:12px 19px;border-bottom:1px solid var(--line);background:#fffefa}
-.score-definitions{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:7px}
+.score-definitions{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:7px}
 .score-definition{--field:var(--conditional);padding:6px 10px;border:1px solid #e0e2d8;border-left:3px solid #dedfd3;border-radius:5px;background:#fffefa;color:var(--muted);font-size:13px;text-align:left}
 .score-definition[data-overlay=unconditional]{--field:var(--unconditional)}
-.score-definition[data-overlay=guidance]{--field:var(--guidance)}
 .score-definition[data-overlay=cfg]{--field:var(--cfg)}
 .score-definition:hover{background:#f6f7ef}
 .score-definition[aria-pressed=true]{border-color:color-mix(in srgb,var(--field) 44%,#e0e2d8);border-left-color:var(--field);background:color-mix(in srgb,var(--field) 10%,#fffefa);color:var(--deep)}

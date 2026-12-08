@@ -79,24 +79,20 @@
             <div class="score-definitions" role="group" aria-label="Score fields">
               <button class="score-definition" type="button" data-overlay="unconditional" aria-pressed="false" aria-controls="guided" aria-labelledby="score-name-unconditional" aria-describedby="score-unconditional">
                 <span class="score-name" id="score-name-unconditional">Unconditional flow</span>
-                <span id="score-unconditional" data-tex="s_u=\nabla_x\log p_t(x)"></span>
+                <span id="score-unconditional" data-tex="s_u=\nabla_x\log p_t(x)\quad(w=0)"></span>
               </button>
               <button class="score-definition" type="button" data-overlay="conditional" aria-pressed="false" aria-controls="guided" aria-labelledby="score-name-conditional" aria-describedby="score-conditional">
                 <span class="score-name" id="score-name-conditional">Conditional flow</span>
-                <span id="score-conditional" data-tex="s_c=\nabla_x\log p_t(x\mid c)"></span>
-              </button>
-              <button class="score-definition" type="button" data-overlay="guidance" aria-pressed="false" aria-controls="guided" aria-labelledby="score-name-guidance" aria-describedby="score-guidance">
-                <span class="score-name" id="score-name-guidance">Guidance</span>
-                <span id="score-guidance" data-tex="w(s_c-s_u)"></span>
+                <span id="score-conditional" data-tex="s_c=\nabla_x\log p_t(x\mid c)\quad(w=1)"></span>
               </button>
               <button class="score-definition" type="button" data-overlay="cfg" aria-pressed="true" aria-controls="guided" aria-labelledby="score-name-cfg" aria-describedby="score-cfg">
                 <span class="score-name" id="score-name-cfg">CFG flow</span>
-                <span id="score-cfg" data-tex="s_{\mathrm{CFG}}=s_u+w(s_c-s_u)"></span>
+                <span id="score-cfg" data-tex="s_{\mathrm{CFG}}=w s_c+(1-w)s_u"></span>
               </button>
             </div>
             <div class="score-rule">
               <span data-tex="\frac{dx}{dt}=-\tfrac12 s(x,t),\quad t\downarrow 0"></span>
-              <p>All arrows start at the same grid point. At the probe, enable Unconditional, Guidance, and CFG to see the pale dashed segment that adds Guidance to Unconditional.</p>
+              <p>Enable all three scores to see the dashed line through their arrow tips at the selected point. For <i>w</i> &gt; 1, the CFG tip extends past the conditional tip.</p>
             </div>
           </div>
           <p class="load-status" id="sampling-status" role="status">Loading sampling data…</p>
