@@ -321,6 +321,8 @@ def run(url, executable):
         def delta(arrows, color):
             return np.subtract(arrows[color]["end"], arrows[color]["start"])
 
+        addition = page.evaluate("""window.plotStrokes.filter(({color, dashed}) => color === '#7295b9' && dashed)
+          .map(({start, end}) => ({start, end}))""")
         field = highlighted_fields()
         sigma = page.evaluate("""async () => {
           const manifest = await (await fetch('./data/manifest.json')).json();
@@ -331,8 +333,9 @@ def run(url, executable):
         for color, score in [("#cb6255", uncond), ("#299765", cond),
                              ("#305f94", 4 * guide), ("#9865c4", uncond + 4 * guide)]:
             np.testing.assert_allclose(delta(field, color), score, rtol=1e-9, atol=1e-9)
-        assert field["#305f94"]["start"] == field["#cb6255"]["end"]
-        np.testing.assert_allclose(field["#305f94"]["end"], field["#9865c4"]["end"], atol=1e-9)
+        assert all(vector["start"] == field["#cb6255"]["start"] for vector in field.values())
+        assert len(addition) == 1 and addition[0]["start"] == field["#cb6255"]["end"]
+        np.testing.assert_allclose(addition[0]["end"], field["#9865c4"]["end"], atol=1e-9)
         strength(sampling, 8)
         ready()
         stronger = highlighted_fields()
@@ -359,6 +362,7 @@ def run(url, executable):
         expect(page.locator("#probe-values")).to_contain_text("hidden")
         assert not page.evaluate("window.fieldWindows.length")
         limit = float(re.search(r"≤ ([\d.]+) px", text("#field-view-caption")).group(1))
+        grid_size = int(re.search(r"(\d+) per axis", text("#field-view-caption")).group(1))
         vectors = page.evaluate("""window.plotStrokes.filter(({color, width, dashed}) =>
           color === '#9865c4' && width < 2 && dashed).map(({start, end}) => [start, end])""")
         assert vectors
@@ -366,6 +370,9 @@ def run(url, executable):
             assert np.linalg.norm(np.subtract(end, start)) <= limit + 0.1
         assert "#9865c4" not in highlighted_fields()
         choose(sampling, "Final")
+        final_grid = int(re.search(r"(\d+) per axis", text("#field-view-caption")).group(1))
+        assert final_grid > grid_size
+        expect(sampling.locator("#field-view-caption")).to_contain_text(f"≤ {limit:g} px")
         final_count = page.evaluate("""window.plotStrokes.filter(({color, width, dashed}) =>
           color === '#9865c4' && width < 2 && dashed).length""")
         assert 0 < final_count < len(vectors)

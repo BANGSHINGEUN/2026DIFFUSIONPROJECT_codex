@@ -96,7 +96,7 @@
             </div>
             <div class="score-rule">
               <span data-tex="\frac{dx}{dt}=-\tfrac12 s(x,t),\quad t\downarrow 0"></span>
-              <p>Click a formula to toggle its score arrows. Density region follows the current noisy densities and hides arrows longer than 1.5 grid cells.</p>
+              <p>All arrows start at the same grid point. At the probe, enable Unconditional, Guidance, and CFG to see the pale dashed segment that adds Guidance to Unconditional.</p>
             </div>
           </div>
           <p class="load-status" id="sampling-status" role="status">Loading sampling data…</p>
@@ -133,7 +133,7 @@
           </figure>
           <div class="figure-note" id="sampling-plot-guide">
             <span id="sampling-density-guide">Orange outlines show the target class density at the current noise level.</span>
-            Drag a box to zoom or click a point to probe its score. All arrows use 1 score unit = 1 px.
+            Drag a box to zoom or click a point to probe its score. All arrows use 1 score unit = 1 px. Density region refines the grid inside the orange outline as noise falls and hides arrows above the displayed length limit.
             <button type="button" id="score-example" aria-controls="guided">Example point</button>
             <p class="probe-readout"><strong id="particle-heading"></strong> <span id="particle-description"></span></p>
             <ul class="probe-values" id="probe-values" aria-label="Score magnitudes at the selected point"></ul>

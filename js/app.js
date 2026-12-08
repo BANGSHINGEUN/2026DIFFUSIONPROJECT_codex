@@ -243,6 +243,7 @@ function gridScores(frame, sigma, pixels, points) {
   const key = `${frame}:${state.fieldView}:${pixels}`;
   if (!scoreCache.has(key)) {
     scoreCache.set(key, points.map(point => ({point, fields: query(point, sigma, state.target, state.w)})));
+    if (scoreCache.size > 16) scoreCache.delete(scoreCache.keys().next().value);
   }
   return scoreCache.get(key);
 }
@@ -262,12 +263,17 @@ function probeScore(fields, name) {
 }
 
 function drawSamplingScores(plot, point, fields, names, limit, highlight = false) {
+  if (highlight && ['unconditional', 'guidance', 'cfg'].every(name =>
+    names.includes(name) && Math.hypot(...probeScore(fields, name)) <= limit)) {
+    arrow(plot, point, probeScore(fields, 'guidance'), '#7295b9', {
+      offset: fields.unconditional, dash: [2, 3], highlight: true, head: false,
+    });
+  }
   for (const name of names) {
     const guide = name === 'guidance';
     const vector = probeScore(fields, name);
     if (Math.hypot(...vector) > limit) continue;
     arrow(plot, point, vector, fieldColors[name], {
-      offset: guide ? fields.unconditional : null,
       dash: guide ? [2, 1.5] : name === 'cfg' ? [3, 2] : null,
       highlight,
     });
@@ -297,16 +303,16 @@ function renderSampling() {
   const {ctx, x, y} = plot;
   const pixels = plot.right - plot.left;
   const useDensity = state.fieldView === 'density';
-  const lattice = fieldGrid(view, pixels, sampleBounds.full.bound / view.bound, useDensity);
-  const inRegion = useDensity ? densityFieldMask(density, 0.35 * lattice.spacing) : null;
-  const limit = useDensity ? 1.5 * lattice.spacing * plot.unit : Infinity;
+  const lattice = fieldGrid(view, pixels, sampleBounds.full.bound / view.bound, useDensity ? effectiveSigma : null);
+  const inRegion = useDensity ? densityFieldMask(density, state.target) : null;
+  const limit = useDensity ? 1.5 * lattice.referenceSpacing * plot.unit : Infinity;
   const start = frame * manifest.particles * 2;
   const particles = trajectory.subarray(start, start + 2 * manifest.particles);
   const points = lattice.xs.flatMap(x => lattice.ys.map(y => [x, y]));
   plot.fieldPoints = inRegion ? points.filter(inRegion) : points;
   samplePlot = plot;
-  const arrows = gridScores(frame, effectiveSigma, pixels, plot.fieldPoints);
   const fieldsToDraw = scoreFields.filter(field => state.overlays.has(field));
+  const arrows = fieldsToDraw.length ? gridScores(frame, effectiveSigma, pixels, plot.fieldPoints) : [];
   if (!inRegion) drawFieldGrid(plot, lattice);
   grid(plot, true, gridTicks(plot));
   drawTrees(plot, density.contours, density.meta, state.target);
@@ -345,7 +351,8 @@ function renderSampling() {
   const fields = selectedFields ?? query(location, effectiveSigma, state.target, state.w);
   if (highlight) drawSamplingScores(plot, location, fields, fieldsToDraw, limit, true);
   ctx.restore();
-  $('field-view-caption').textContent = useDensity ? `Density region · ≤ ${number(limit)} px` : 'Full grid · raw scores';
+  $('field-view-caption').textContent = useDensity
+    ? `Density region · ${lattice.xs.length} per axis · ≤ ${number(limit)} px` : 'Full grid · raw scores';
   $('particle-heading').textContent = id === null ? 'Free probe' : `Particle ${id + 1}`;
   $('particle-description').textContent = `· (x, y) = (${number(location[0])}, ${number(location[1])}) · w = ${state.w}`;
   $('probe-values').innerHTML = fieldsToDraw.map(name => {

@@ -78,15 +78,19 @@ export function gridTicks(plot) {
   };
 }
 
-export function fieldGrid(view, pixels, zoom, dense = false) {
+export function fieldGrid(view, pixels, zoom, densitySigma = null) {
+  const dense = densitySigma !== null;
   const base = dense ? Math.max(7, Math.min(21, Math.floor(pixels / 16)))
     : Math.max(5, Math.min(11, Math.floor(pixels / 26)));
   const target = base + 2 * Math.round(4 * Math.log2(Math.max(1, zoom)));
-  const limit = Math.max(5, Math.min(21, Math.floor(pixels / 10), target));
-  const count = limit % 2 ? limit : limit - 1;
+  const odd = value => value % 2 ? value : value - 1;
+  const coarseCount = odd(Math.max(5, Math.min(21, Math.floor(pixels / 10), target)));
+  const refinedCount = Math.max(coarseCount, Math.min(65, Math.floor(pixels / 7)));
+  const progress = dense ? Math.max(0, 0.5 * Math.log10(1 / Math.max(0.01, densitySigma))) : 0;
+  const count = odd(Math.round(coarseCount + progress * (refinedCount - coarseCount)));
   const spacing = 2 * view.bound / (count + 1);
   const axis = center => Array.from({length: count}, (_, i) => center + (i - (count - 1) / 2) * spacing);
-  return {xs: axis(view.center[0]), ys: axis(view.center[1]), spacing};
+  return {xs: axis(view.center[0]), ys: axis(view.center[1]), referenceSpacing: 2 * view.bound / (coarseCount + 1)};
 }
 
 function rasterDensity({meta, values}, label, x, y) {
@@ -128,12 +132,10 @@ export function samplingDensityAt(frames, sigma) {
   return {sigma, meta: {side, bound, levels}, values};
 }
 
-export function densityFieldMask(density, margin) {
-  // Probe the contour and its neighborhood in data coordinates, rather than broadening the scores.
-  const offsets = [[0, 0], ...[margin / 2, margin].flatMap(radius =>
-    Array.from({length: 8}, (_, i) => [radius * Math.cos(i * Math.PI / 4), radius * Math.sin(i * Math.PI / 4)]))];
-  return ([x, y]) => offsets.some(([dx, dy]) => [0, 1].some(label =>
-    rasterDensity(density, label, x + dx, y + dy) >= density.meta.levels[label].at(-1)));
+export function densityFieldMask(density, target) {
+  const label = target === 'A' ? 0 : 1;
+  const cutoff = density.meta.levels[label].at(-1);
+  return ([x, y]) => rasterDensity(density, label, x, y) >= cutoff;
 }
 
 export function drawFieldGrid(plot, {xs, ys}) {
@@ -265,7 +267,7 @@ function strokeScore(ctx, color, highlight, clipped = false) {
   ctx.globalAlpha = opacity;
 }
 
-export function arrow(plot, point, v, color, {offset, dash, highlight} = {}) {
+export function arrow(plot, point, v, color, {offset, dash, highlight, head = true} = {}) {
   const {ctx, x, y} = plot;
   const origin = [x(point[0]), y(point[1])];
   const [ax, ay] = offset ? scoreTip(origin, offset) : origin;
@@ -286,19 +288,19 @@ export function arrow(plot, point, v, color, {offset, dash, highlight} = {}) {
     ctx.setLineDash(dash.map(value => value * dashScale));
     ctx.lineDashOffset = first * length;
   }
-  if (dash || last < 1) {
+  if (dash || last < 1 || !head) {
     strokeScore(ctx, color, highlight, last < 1);
     if (dash) {
       ctx.setLineDash([]);
       ctx.lineDashOffset = 0;
     }
-    if (last < 1) return;
+    if (last < 1 || !head) return;
     ctx.beginPath();
   }
-  const angle = Math.atan2(dy, dx), head = Math.min(7, length * 0.4);
-  ctx.moveTo(bx - head * Math.cos(angle - 0.5), by - head * Math.sin(angle - 0.5));
+  const angle = Math.atan2(dy, dx), headSize = Math.min(7, length * 0.4);
+  ctx.moveTo(bx - headSize * Math.cos(angle - 0.5), by - headSize * Math.sin(angle - 0.5));
   ctx.lineTo(bx, by);
-  ctx.lineTo(bx - head * Math.cos(angle + 0.5), by - head * Math.sin(angle + 0.5));
+  ctx.lineTo(bx - headSize * Math.cos(angle + 0.5), by - headSize * Math.sin(angle + 0.5));
   strokeScore(ctx, color, highlight);
 }
 
