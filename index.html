@@ -53,7 +53,7 @@
       <section id="sampling" aria-labelledby="sampling-title">
         <div class="section-intro">
           <h2 id="sampling-title">How does CFG work?</h2>
-          <p>Both panels start from the same standard Gaussian with unit variance. Follow the paths to see how changing the guidance strength moves particles toward different branches.</p>
+          <p>Follow a sample from a standard Gaussian with unit variance. Set <i>w</i> = 1 for conditional flow, or raise it to see how guidance moves particles toward different branches.</p>
         </div>
 
         <div class="explorer" id="sampling-explorer" aria-busy="true">
@@ -69,7 +69,7 @@
             </div>
           </div>
           <div class="score-key">
-            <div class="score-definitions" role="group" aria-label="Right-panel score fields">
+            <div class="score-definitions" role="group" aria-label="Score fields">
               <button class="score-definition" type="button" data-overlay="unconditional" aria-pressed="false" aria-controls="guided" aria-labelledby="score-name-unconditional" aria-describedby="score-unconditional">
                 <span class="score-name" id="score-name-unconditional">Unconditional flow</span>
                 <span id="score-unconditional" data-tex="s_u=\nabla_x\log p_t(x)"></span>
@@ -89,26 +89,10 @@
             </div>
             <div class="score-rule">
               <span data-tex="\frac{dx}{dt}=-\tfrac12 s(x,t),\quad t\downarrow 0"></span>
-              <p>Click a formula to toggle its field in the right grid. Dashed blue adds the guidance term from the unconditional tip. Dashed purple shows the CFG result.</p>
+              <p>Click a formula to toggle its arrows. Dashed blue adds guidance from the unconditional tip. Dashed purple shows the CFG result.</p>
             </div>
           </div>
           <p class="load-status" id="sampling-status" role="status">Loading sampling data…</p>
-          <div class="sampler-plots paired">
-            <figure class="plot-card">
-              <figcaption><div><strong>Conditional flow</strong><small>Exact conditional score · Gaussian start</small></div><span class="value-tag">w = 1</span></figcaption>
-              <div class="sampling-viewport">
-                <canvas id="baseline" tabindex="0" aria-label="Conditional score trajectories from the standard Gaussian. Use left and right arrows to select a particle." aria-describedby="sampling-plot-guide"></canvas>
-                <div class="zoom-box" hidden aria-hidden="true"></div>
-              </div>
-            </figure>
-            <figure class="plot-card">
-              <figcaption><div><strong id="guided-title">CFG flow</strong><small id="guided-subtitle">Extrapolated score · shared start</small></div><span class="value-tag accent" id="guided-label">w = 8</span></figcaption>
-              <div class="sampling-viewport">
-                <canvas id="guided" tabindex="0" aria-label="Selected score flow trajectories. Use left and right arrows to select a particle." aria-describedby="sampling-plot-guide"></canvas>
-                <div class="zoom-box" hidden aria-hidden="true"></div>
-              </div>
-            </figure>
-          </div>
           <div class="transport">
             <div class="transport-buttons">
               <button type="button" id="play" class="play" aria-label="Play sampling animation"><span aria-hidden="true">▶</span> Play</button>
@@ -117,7 +101,7 @@
             </div>
             <div class="scrub sampling-time">
               <div><label for="sampling-frame">Sampling time</label><output id="sampling-noise" for="sampling-frame"></output></div>
-              <input id="sampling-frame" type="range" min="0" max="64" value="32" aria-controls="baseline guided">
+              <input id="sampling-frame" type="range" min="0" max="64" value="32" aria-controls="guided">
               <div class="range-ends"><span>Gaussian start</span><span>Target · t = 0</span></div>
             </div>
             <div class="view-controls">
@@ -126,13 +110,23 @@
             </div>
             <div class="scrub viewport-zoom">
               <div><label for="sampling-zoom">Zoom</label><output id="sampling-zoom-value" for="sampling-zoom">1×</output></div>
-              <input id="sampling-zoom" type="range" min="1" max="12" step="0.25" value="1" aria-controls="baseline guided">
+              <input id="sampling-zoom" type="range" min="1" max="12" step="0.25" value="1" aria-controls="guided">
             </div>
-            <button type="button" id="fit-sampling-view" aria-controls="baseline guided">Fit view</button>
+            <button type="button" id="fit-sampling-view" aria-controls="guided">Fit view</button>
           </div>
+          <figure class="plot-card sampler-plot">
+            <figcaption>
+              <div><strong id="guided-title">CFG flow</strong><small id="guided-subtitle">Extrapolated score · Gaussian start</small></div>
+              <div class="sampler-figure-key"><span class="score-scale">1 score unit = 1 px</span><span class="value-tag accent" id="guided-label">w = 8</span></div>
+            </figcaption>
+            <div class="sampling-viewport">
+              <canvas id="guided" tabindex="0" aria-label="Selected score flow trajectories. Use left and right arrows to select a particle." aria-describedby="sampling-plot-guide"></canvas>
+              <div class="zoom-box" id="sampling-zoom-box" hidden aria-hidden="true"></div>
+            </div>
+          </figure>
           <div class="figure-note" id="sampling-plot-guide">
             <span id="sampling-density-guide">Orange outlines show the fixed target class density at t = 0.</span>
-            Drag a box to zoom both panels. Click a particle to trace it or probe a point in the right grid. Changing <i>w</i> keeps the grid and arrow scale fixed.
+            Drag a box to zoom. Click a particle to trace it or select a grid point to probe its score. Arrow tips can extend beyond the plot.
             <button type="button" id="score-example" aria-controls="guided">Example point</button>
             <p class="probe-readout"><strong id="particle-heading"></strong> <span id="particle-description"></span></p>
           </div>

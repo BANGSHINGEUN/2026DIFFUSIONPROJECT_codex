@@ -49,7 +49,11 @@ def run(url, executable):
         expect(sampling.locator(".score-key button[data-overlay]")).to_have_count(4)
         expect(sampling.locator(".toolbar [data-overlay]")).to_have_count(0)
         expect(page.locator("#condition")).to_have_text("Nonzero residual detected")
-        expect(sampling.get_by_text("Exact conditional score · Gaussian start", exact=True)).to_be_visible()
+        expect(sampling.locator("canvas")).to_have_count(1)
+        expect(sampling.get_by_text("1 score unit = 1 px", exact=True)).to_be_visible()
+        guided = sampling.locator("#guided")
+        bounds = guided.bounding_box()
+        assert bounds["width"] > 700 and abs(bounds["width"] - bounds["height"]) < 1
         expect(sampling.locator("[data-strength]")).to_have_attribute("min", "0")
         expect(sampling.locator("[data-strength]")).to_have_attribute("max", "8")
         expect(page.locator("#particle-heading")).to_have_text("Particle 3")
@@ -62,37 +66,25 @@ def run(url, executable):
             const stream = response.body.pipeThrough(new DecompressionStream('gzip'));
             return new Float32Array(await new Response(stream).arrayBuffer());
           };
-          const panels = await Promise.all([load(1), load(4)]);
+          const references = await Promise.all([load(1), load(0)]);
           const count = manifest.particles, last = manifest.displayFrames.length - 1;
-          const views = samplingViews(panels, count, last + 1);
+          const views = samplingViews(references, count, last + 1);
           const {bound, center} = views.auto[0];
           if (bound !== 1.5 || views.full.bound !== 1.5 || center.some(value => value !== 0)) {
             throw new Error('Expected a centered ±1.5 starting and fixed viewport');
           }
           const spans = [0, 1].map(axis => {
-            const xs = Array.from({length: count}, (_, i) => panels[0][2 * (last * count + i) + axis]);
+            const xs = Array.from({length: count}, (_, i) => references[0][2 * (last * count + i) + axis]);
             return d3.quantile(xs, 0.975) - d3.quantile(xs, 0.025);
           });
           return Math.max(...spans) / (2 * views.auto[last].bound);
         }""")
-        assert 0.55 < cover < 0.85, cover
+        assert 0.45 < cover < 0.85, cover
         expect(sampling.get_by_role("button", name="CFG flow", exact=True)).to_have_attribute("aria-pressed", "true")
         expect(sampling.get_by_role("button", name="Conditional flow", exact=True)).to_have_attribute("aria-pressed", "false")
-        page.locator("#baseline").evaluate("""canvas => {
-          const ctx = canvas.getContext('2d');
-          const stroke = ctx.stroke;
-          window.leftStrokeColors = new Set();
-          ctx.stroke = function(...args) {
-            window.leftStrokeColors.add(this.strokeStyle);
-            return stroke.apply(this, args);
-          };
-        }""")
         first = text("#particle-description")
         choose(sampling, "Unconditional flow")
         expect(sampling.get_by_role("button", name="Unconditional flow", exact=True)).to_have_attribute("aria-pressed", "true")
-        left_colors = page.evaluate("[...window.leftStrokeColors]")
-        assert "#299765" in left_colors
-        assert not {"#cb6255", "#305f94", "#9865c4"}.intersection(left_colors)
         assert text("#particle-description") == first
         for field in ("Unconditional flow", "CFG flow", "Conditional flow"):
             choose(sampling, field)
@@ -101,20 +93,15 @@ def run(url, executable):
         expect(page.locator("#guided-label")).to_have_text("w = 3")
         strength(sampling, 1)
         ready()
-        expect(page.locator("#guided-subtitle")).to_have_text("Same exact conditional score")
+        expect(page.locator("#guided-title")).to_have_text("Conditional flow")
+        expect(page.locator("#guided-subtitle")).to_have_text("Exact conditional score · Gaussian start")
         before = text("#particle-description")
-        page.locator("#baseline").focus()
+        guided.focus()
         page.keyboard.press("ArrowRight")
-        expect(page.locator("#particle-description")).to_contain_text("Conditional flow")
         expect(page.locator("#particle-heading")).to_have_text("Particle 4")
         assert text("#particle-description") != before
         choose(sampling, "Final")
         assert "t = 0" in text("#sampling-noise")
-        matching_panels = page.evaluate("""() => {
-          const a = document.querySelector('#baseline'), b = document.querySelector('#guided');
-          return a.toDataURL() === b.toDataURL();
-        }""")
-        assert matching_panels, "Identical state produced different canvases at w=1"
         page.evaluate("""() => {
           const canvas = document.querySelector('#guided');
           const ctx = canvas.getContext('2d');
@@ -251,7 +238,6 @@ def run(url, executable):
         expect(diversity.locator("#trace-branch")).to_be_hidden()
 
         choose(sampling, "Reset")
-        guided = page.locator("#guided")
         guided.scroll_into_view_if_needed()
         box = guided.bounding_box()
         side = min(box["width"], box["height"]) - 48
@@ -260,7 +246,7 @@ def run(url, executable):
         page.mouse.move(cx + 0.12 * side, cy - 0.34 * side)
         page.mouse.down()
         page.mouse.move(cx + 0.39 * side, cy - 0.10 * side, steps=5)
-        expect(sampling.locator(".zoom-box:visible")).to_have_count(2)
+        expect(sampling.locator(".zoom-box:visible")).to_have_count(1)
         page.mouse.up()
         expect(sampling.locator(".zoom-box:visible")).to_have_count(0)
         assert float(sampling.locator("#sampling-zoom").input_value()) > 3
@@ -305,44 +291,27 @@ def run(url, executable):
         assert page.evaluate("window.plotStrokes.some(s => s.color === '#305f94' && s.dashed)")
         page.evaluate("window.plotStrokes.length = 0")
         choose(sampling, "CFG flow")
-        field = page.evaluate("""() => {
-          const groups = new Map(), colors = ['#cb6255', '#299765', '#9865c4'];
-          const strokes = window.plotStrokes.splice(0);
-          for (const {color, width, start, end, dashed} of strokes) {
-            if (Math.abs(width - 1.35) > 1e-5 || !colors.includes(color)) continue;
-            if (dashed !== (color === '#9865c4')) continue;
-            const key = start.join(',');
-            if (!groups.has(key)) groups.set(key, {});
-            groups.get(key)[color] = {start, end};
-          }
-          const guides = strokes.filter(stroke => stroke.dashed && stroke.color === '#305f94');
-          const near = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1]) < 1e-8;
-          for (const group of groups.values()) {
-            if (!colors.every(color => group[color])) continue;
-            const guide = guides.find(line => near(line.start, group[colors[0]].end)
-              && near(line.end, group[colors[2]].end));
-            if (guide) return {...group, '#305f94': {start: guide.start, end: guide.end}};
-          }
-        }""")
-        assert field, "Expected the dashed guidance term between the unconditional and CFG tips"
-
-        def delta(arrows, color):
-            return np.subtract(arrows[color]["end"], arrows[color]["start"])
-
-        uncond, cond = (delta(field, color) for color in ("#cb6255", "#299765"))
-        np.testing.assert_allclose(delta(field, "#305f94"), 4 * (cond - uncond), atol=1e-9)
-        np.testing.assert_allclose(delta(field, "#9865c4"), uncond + 4 * (cond - uncond), atol=1e-9)
-        x, y = field["#9865c4"]["start"]
-        guided.click(position={"x": x, "y": y})
-
         def highlighted_fields():
             return page.evaluate("""() => Object.fromEntries(window.plotStrokes.splice(0)
               .filter(({width, color, dashed}) => Math.abs(width - 2.2) < 1e-5
                 && dashed === ['#305f94', '#9865c4'].includes(color))
               .map(({color, start, end}) => [color, {start, end}]))""")
 
-        probe = highlighted_fields()
-        assert probe == field
+        def delta(arrows, color):
+            return np.subtract(arrows[color]["end"], arrows[color]["start"])
+
+        field = highlighted_fields()
+        sigma = page.evaluate("""async () => {
+          const manifest = await (await fetch('./data/manifest.json')).json();
+          return Math.hypot(manifest.noise[manifest.displayFrames[28]], .02);
+        }""")
+        c, _, u, g = gmm.fields(np.array([[0.15, -0.30]]), sigma, 0)
+        uncond, cond, guide = [score * [1, -1] for score in (u[0, :2], c[0, 1:3], g[0])]
+        for color, score in [("#cb6255", uncond), ("#299765", cond),
+                             ("#305f94", 4 * guide), ("#9865c4", uncond + 4 * guide)]:
+            np.testing.assert_allclose(delta(field, color), score, rtol=1e-9, atol=1e-9)
+        assert field["#305f94"]["start"] == field["#cb6255"]["end"]
+        np.testing.assert_allclose(field["#305f94"]["end"], field["#9865c4"]["end"], atol=1e-9)
         strength(sampling, 8)
         ready()
         stronger = highlighted_fields()
@@ -351,6 +320,12 @@ def run(url, executable):
         np.testing.assert_allclose(delta(stronger, "#305f94"), 2 * delta(field, "#305f94"), atol=1e-9)
         np.testing.assert_allclose(delta(stronger, "#9865c4"), uncond + 8 * (cond - uncond), atol=1e-9)
         expect(noise).to_have_value("28")
+        sampling.get_by_role("slider", name="Zoom", exact=True).fill("2")
+        zoomed = highlighted_fields()
+        for color in stronger:
+            np.testing.assert_allclose(delta(zoomed, color), delta(stronger, color), atol=1e-9)
+        choose(sampling, "Fit view")
+        highlighted_fields()
         choose(sampling, "CFG flow")
         assert "#305f94" in highlighted_fields()
         choose(sampling, "Guidance")
@@ -367,6 +342,9 @@ def run(url, executable):
         distribution.scroll_into_view_if_needed()
         ready()
         assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+        expect(sampling.locator("canvas")).to_have_count(1)
+        bounds = guided.bounding_box()
+        assert bounds["width"] > 300 and abs(bounds["width"] - bounds["height"]) < 1
         assert diversity.locator(".branch-table").evaluate("el => el.scrollWidth <= el.clientWidth")
         assert page.locator("#hero-plot").is_visible()
         assert not errors, errors

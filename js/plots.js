@@ -182,40 +182,70 @@ export function drawTrees(plot, contours, meta, target, hero = false) {
   ctx.restore();
 }
 
-function scoreTip([x, y], [vx, vy], scale) {
-  return [x + vx * scale, y - vy * scale];
+function scoreTip([x, y], [vx, vy]) {
+  return [x + vx, y - vy];
 }
 
-function strokeScore(ctx, color, highlight) {
+function visibleArrowRange({left, right, top, bottom}, x, y, dx, dy) {
+  let first = 0, last = 1;
+  for (const [origin, delta, min, max] of [[x, dx, left, right], [y, dy, top, bottom]]) {
+    if (delta === 0) {
+      if (origin < min || origin > max) return null;
+      continue;
+    }
+    const a = (min - origin) / delta, b = (max - origin) / delta;
+    first = Math.max(first, Math.min(a, b));
+    last = Math.min(last, Math.max(a, b));
+    if (first >= last) return null;
+  }
+  return [first, last];
+}
+
+function strokeScore(ctx, color, highlight, clipped = false) {
+  const opacity = ctx.globalAlpha;
+  if (clipped && !highlight) ctx.globalAlpha *= 0.35;
   if (highlight) {
     ctx.strokeStyle = '#fffefa';
     ctx.lineWidth = 4;
     ctx.stroke();
   }
   ctx.strokeStyle = color;
-  ctx.lineWidth = highlight ? 2.2 : 1.35;
+  ctx.lineWidth = highlight ? 2.2 : 1.6;
   ctx.stroke();
+  ctx.globalAlpha = opacity;
 }
 
-export function arrow(plot, point, v, color, scale, {offset, dash, highlight} = {}) {
+export function arrow(plot, point, v, color, {offset, dash, highlight} = {}) {
   const {ctx, x, y} = plot;
   const origin = [x(point[0]), y(point[1])];
-  const [ax, ay] = offset ? scoreTip(origin, offset, scale) : origin;
-  const [bx, by] = scoreTip([ax, ay], v, scale);
+  const [ax, ay] = offset ? scoreTip(origin, offset) : origin;
+  const [bx, by] = scoreTip([ax, ay], v);
   const dx = bx - ax, dy = by - ay;
   const length = Math.hypot(dx, dy);
   if (length < 0.2) return;
-  const angle = Math.atan2(dy, dx), head = Math.min(5, length * 0.4);
+
+  // Clip the painted shaft only. The score endpoint and arrowhead keep their original coordinates.
+  const visible = visibleArrowRange(plot, ax, ay, dx, dy);
+  if (!visible) return;
+  const [first, last] = visible;
   ctx.beginPath();
-  ctx.moveTo(ax, ay);
-  ctx.lineTo(bx, by);
+  ctx.moveTo(ax + first * dx, ay + first * dy);
+  ctx.lineTo(ax + last * dx, ay + last * dy);
   if (dash) {
     const dashScale = Math.min(1, length / (dash[0] + 1.5 * dash[1]));
     ctx.setLineDash(dash.map(value => value * dashScale));
-    strokeScore(ctx, color, highlight);
-    ctx.setLineDash([]);
+    ctx.lineDashOffset = first * length;
+  }
+  if (dash || last < 1) {
+    strokeScore(ctx, color, highlight, last < 1);
+    if (dash) {
+      ctx.setLineDash([]);
+      ctx.lineDashOffset = 0;
+    }
+    if (last < 1) return;
     ctx.beginPath();
   }
+  const angle = Math.atan2(dy, dx), head = Math.min(7, length * 0.4);
   ctx.moveTo(bx - head * Math.cos(angle - 0.5), by - head * Math.sin(angle - 0.5));
   ctx.lineTo(bx, by);
   ctx.lineTo(bx - head * Math.cos(angle + 0.5), by - head * Math.sin(angle + 0.5));

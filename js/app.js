@@ -36,18 +36,17 @@ function binary(name, length) {
 const state = {
   target: 'A', w: 8, targetSigma: 0, step: 68, playing: false,
   overlays: new Set(['cfg']),
-  sample: {id: null, panel: 1, point: null}, fpPoint: [0, 0], residual: 'normalized',
+  sample: {id: null, point: null}, fpPoint: [0, 0], residual: 'normalized',
   trails: true, autoZoom: true, magnification: 1, region: null,
 };
 
-const canvases = [$('baseline'), $('guided')];
-const zoomBoxes = all('.zoom-box');
+const sampleCanvas = $('guided');
+const zoomBox = $('sampling-zoom-box');
 const strengthSliders = all('[data-strength]');
 const scoreFields = Object.keys(fieldColors);
-const samplePlots = [];
 const fpPlots = [];
 const plotsBySection = {
-  sampling: canvases,
+  sampling: [sampleCanvas],
   distribution: [$('tilt'), $('actual'), $('difference')],
   consistency: [$('magnitude'), $('residual')],
 };
@@ -55,7 +54,7 @@ let manifest, targetProfiles, query, trees, selection, diversity, pending = 0, s
 const targetShapes = new Map();
 let compareRequested = false;
 const scoreCache = new Map();
-let resizeRequest, playbackRequest, sampleBounds;
+let resizeRequest, playbackRequest, sampleBounds, samplePlot;
 let regionDrag;
 
 function tag(w = state.w) {
@@ -88,8 +87,8 @@ function updateControls() {
   $('guided-label').textContent = `w = ${state.w}`;
   $('guided-title').textContent = state.w === 0 ? 'Unconditional flow'
     : state.w === 1 ? 'Conditional flow' : 'CFG flow';
-  $('guided-subtitle').textContent = state.w === 1 ? 'Same exact conditional score'
-    : state.w === 0 ? 'Unconditional score · shared start' : 'Extrapolated score · shared start';
+  $('guided-subtitle').textContent = state.w === 1 ? 'Exact conditional score · Gaussian start'
+    : state.w === 0 ? 'Unconditional score · Gaussian start' : 'Extrapolated score · Gaussian start';
   const i = closest(manifest.displayFrames, state.step);
   const j = closest(manifest.comparisonFrames, state.step);
   $('sampling-frame').value = i;
@@ -170,8 +169,8 @@ async function loadSampling() {
   pressed('[data-target-sigma]', spread, 'targetSigma');
   scoreCache.clear();
   clearRegionDrag();
-  ready.trajectories = null;
-  samplePlots.length = 0;
+  ready.trajectory = null;
+  samplePlot = null;
   $('score-example').disabled = true;
   $('particle-heading').textContent = $('particle-description').textContent = '';
   diversity?.setReady(false);
@@ -181,9 +180,8 @@ async function loadSampling() {
       binary(trajectory(1), length), binary(trajectory(0), length), binary(trajectory(ready.w), length),
       targetShapes.has(spread) ? null : binary(contourMeta.file, 2 * contourMeta.side ** 2)]);
     if (ticket !== samplingTicket) return;
-    const trajectories = [reference, guided];
     if (densities) targetShapes.set(spread, cleanContours(densities, contourMeta));
-    Object.assign(ready, {trajectories, contourMeta, shapes: targetShapes.get(spread), spread});
+    Object.assign(ready, {trajectory: guided, contourMeta, shapes: targetShapes.get(spread), spread});
     sampleBounds = samplingViews([reference, unguided], manifest.particles, manifest.displayFrames.length,
       Math.sqrt(manifest.initialization.displayVariance));
     if (state.sample.id === null && state.sample.point === null) {
@@ -203,17 +201,17 @@ async function loadSampling() {
 }
 
 function traceParticle(id) {
-  if (!selection?.trajectories) return;
+  if (!selection?.trajectory) return;
   setPlaying(false);
-  state.sample = {id, panel: 1, point: null};
+  state.sample = {id, point: null};
   state.trails = $('trails').checked = true;
   if (state.targetSigma) {
     state.targetSigma = 0;
     loadSampling();
   }
   setStep(manifest.displayFrames.at(-1));
-  $('guided').focus({preventScroll: true});
-  document.querySelector('.sampler-plots').scrollIntoView({block: 'center'});
+  sampleCanvas.focus({preventScroll: true});
+  sampleCanvas.scrollIntoView({block: 'center'});
 }
 
 async function loadDiversity() {
@@ -221,7 +219,7 @@ async function loadDiversity() {
     const data = await (await request('diversity.json')).json();
     diversity = makeDiversity($('diversity'), data, selectWeight, traceParticle);
     diversity.update(state.target, state.w);
-    diversity.setReady(Boolean(selection?.trajectories));
+    diversity.setReady(Boolean(selection?.trajectory));
     $('diversity-status').textContent = '';
   } catch (error) {
     $('diversity-status').textContent = `Could not load branch statistics. ${error.message}`;
@@ -254,11 +252,11 @@ function tracePath(plot, values, frame, particle) {
   }
 }
 
-function drawSamplingScores(plot, point, fields, names, scale, highlight = false) {
+function drawSamplingScores(plot, point, fields, names, highlight = false) {
   for (const name of names) {
     const guide = name === 'guidance';
     const vector = guide ? fields.guidance.map(value => state.w * value) : fields[name];
-    arrow(plot, point, vector, fieldColors[name], scale, {
+    arrow(plot, point, vector, fieldColors[name], {
       offset: guide ? fields.unconditional : null,
       dash: guide ? [2, 1.5] : name === 'cfg' ? [3, 2] : null,
       highlight,
@@ -267,79 +265,60 @@ function drawSamplingScores(plot, point, fields, names, scale, highlight = false
 }
 
 function renderSampling() {
-  if (!selection?.trajectories) return;
-  const {trajectories, shapes, contourMeta, spread} = selection;
+  if (!selection?.trajectory) return;
+  const {trajectory, shapes, contourMeta, spread} = selection;
   const frame = closest(manifest.displayFrames, state.step);
   const sigma = manifest.noise[manifest.displayFrames[frame]];
   const effectiveSigma = Math.hypot(sigma, spread);
   const baseView = state.region ?? (state.autoZoom ? sampleBounds.auto[frame] : sampleBounds.full);
   const view = {center: baseView.center, bound: baseView.bound / state.magnification};
-  const plots = canvases.map(canvas => surface(canvas, view.bound, {square: true, center: view.center}));
-  const ticks = gridTicks(plots[0]);
-  const pixels = Math.min(...plots.map(plot => plot.right - plot.left));
-  const lattice = fieldGrid(view, pixels, sampleBounds.full.bound / view.bound);
+  const plot = surface(sampleCanvas, view.bound, {square: true, center: view.center});
+  const {ctx, x, y} = plot;
+  const lattice = fieldGrid(view, plot.right - plot.left, sampleBounds.full.bound / view.bound);
+  plot.lattice = lattice;
+  samplePlot = plot;
   const arrows = gridScores(frame, effectiveSigma, lattice);
-  const panelFields = [['conditional'], scoreFields.filter(field => state.overlays.has(field))];
-  // CFG's norm is convex in w. Its largest value over the slider's range is at an endpoint.
-  const maxW = manifest.presets.at(-1);
-  const maxNorm = Math.max(0.00001, ...arrows.map(({fields: {conditional, unconditional, guidance}}) => {
-    const maxCfg = unconditional.map((value, axis) => value + maxW * guidance[axis]);
-    return Math.max(Math.hypot(...conditional), Math.hypot(...unconditional),
-      maxW * Math.hypot(...guidance), Math.hypot(...maxCfg));
-  }));
-  const scale = 1.25 * lattice.spacing * Math.min(...plots.map(plot => plot.unit)) / maxNorm;
-  plots.forEach((plot, panel) => {
-    samplePlots[panel] = plot;
-    plot.lattice = lattice;
-    drawFieldGrid(plot, lattice);
-    grid(plot, true, ticks);
-    drawTrees(plot, shapes, contourMeta, state.target);
-    if (frame === 0) drawGaussianPrior(plot, Math.sqrt(manifest.initialization.displayVariance));
-    const values = trajectories[panel];
-    const {ctx, x, y} = plot;
-    const chosen = state.sample;
-    const location = chosen.id === null ? chosen.point : positions(values, frame, chosen.id);
-    const highlight = panel === 1 && chosen.panel === 1 && panelFields[panel].length
-      && location.every((value, i) => Math.abs(value - view.center[i]) <= view.bound);
-    let selectedFields;
-    clip(plot);
+  const fieldsToDraw = scoreFields.filter(field => state.overlays.has(field));
+  drawFieldGrid(plot, lattice);
+  grid(plot, true, gridTicks(plot));
+  drawTrees(plot, shapes, contourMeta, state.target);
+  if (frame === 0) drawGaussianPrior(plot, Math.sqrt(manifest.initialization.displayVariance));
+  const {id, point} = state.sample;
+  const location = id === null ? point : positions(trajectory, frame, id);
+  const highlight = location.every((value, i) => Math.abs(value - view.center[i]) <= view.bound);
+  let selectedFields;
+
+  clip(plot);
+  ctx.beginPath();
+  const start = frame * manifest.particles * 2;
+  const radius = manifest.particles < 450 ? 1.6 : 1.22;
+  for (let p = 0; p < manifest.particles; p++) {
+    const px = x(trajectory[start + 2 * p]), py = y(trajectory[start + 2 * p + 1]);
+    ctx.moveTo(px + radius, py);
+    ctx.arc(px, py, radius, 0, 2 * Math.PI);
+  }
+  ctx.fillStyle = '#263d337a';
+  ctx.fill();
+  ctx.globalAlpha = 0.68;
+  for (const {point, fields} of arrows) {
+    if (highlight && point[0] === location[0] && point[1] === location[1]) selectedFields = fields;
+    else drawSamplingScores(plot, point, fields, fieldsToDraw);
+  }
+  ctx.globalAlpha = 1;
+  if (id !== null && state.trails && frame > 0) {
+    ctx.strokeStyle = '#245995';
+    ctx.lineWidth = 2.5;
+    ctx.lineCap = ctx.lineJoin = 'round';
     ctx.beginPath();
-    const start = frame * manifest.particles * 2;
-    const radius = manifest.particles < 450 ? 1.6 : 1.22;
-    for (let p = 0; p < manifest.particles; p++) {
-      const px = x(values[start + 2 * p]), py = y(values[start + 2 * p + 1]);
-      ctx.moveTo(px + radius, py);
-      ctx.arc(px, py, radius, 0, 2 * Math.PI);
-    }
-    ctx.fillStyle = '#263d337a';
-    ctx.fill();
-    for (const {point, fields} of arrows) {
-      if (highlight && point[0] === location[0] && point[1] === location[1]) {
-        selectedFields = fields;
-      } else {
-        drawSamplingScores(plot, point, fields, panelFields[panel], scale);
-      }
-    }
-    if (chosen.id !== null && state.trails && frame > 0) {
-      ctx.strokeStyle = '#245995';
-      ctx.lineWidth = 2.5;
-      ctx.lineCap = ctx.lineJoin = 'round';
-      ctx.beginPath();
-      tracePath(plot, values, frame, chosen.id);
-      ctx.stroke();
-    }
-    marker(plot, location);
-    if (highlight) {
-      const fields = selectedFields ?? query(location, effectiveSigma, state.target, state.w);
-      drawSamplingScores(plot, location, fields, panelFields[panel], scale, true);
-    }
-    ctx.restore();
-  });
-  const {id, panel, point} = state.sample;
-  const location = id === null ? point : positions(trajectories[panel], frame, id);
-  const w = panel ? state.w : 1;
+    tracePath(plot, trajectory, frame, id);
+    ctx.stroke();
+  }
+  marker(plot, location);
+  const fields = selectedFields ?? query(location, effectiveSigma, state.target, state.w);
+  if (highlight) drawSamplingScores(plot, location, fields, fieldsToDraw, true);
+  ctx.restore();
   $('particle-heading').textContent = id === null ? 'Free probe' : `Particle ${id + 1}`;
-  $('particle-description').textContent = `· ${panel ? $('guided-title').textContent : 'Conditional flow'} · (x, y) = (${number(location[0])}, ${number(location[1])}) · w = ${w}`;
+  $('particle-description').textContent = `· (x, y) = (${number(location[0])}, ${number(location[1])}) · w = ${state.w} · Flow score magnitude ${number(Math.hypot(...fields.cfg))}`;
 }
 
 function renderComparison(force = false) {
@@ -466,7 +445,7 @@ function fitSamplingView() {
 
 function clearRegionDrag() {
   regionDrag = null;
-  for (const box of zoomBoxes) box.hidden = true;
+  zoomBox.hidden = true;
 }
 
 function canvasPointer(canvas, event) {
@@ -478,11 +457,11 @@ function boxEndpoint(plot, [x, y]) {
   return [Math.max(plot.left, Math.min(plot.right, x)), Math.max(plot.top, Math.min(plot.bottom, y))];
 }
 
-function pickSample(panel, plot, [x, y]) {
+function pickSample(plot, [x, y]) {
   const frame = closest(manifest.displayFrames, state.step);
   let minimum = 8, id = null;
   for (let i = 0; i < manifest.particles; i++) {
-    const location = positions(selection.trajectories[panel], frame, i);
+    const location = positions(selection.trajectory, frame, i);
     const distance = Math.hypot(plot.x(location[0]) - x, plot.y(location[1]) - y);
     if (distance < minimum) {
       minimum = distance;
@@ -490,22 +469,16 @@ function pickSample(panel, plot, [x, y]) {
     }
   }
   const point = plot.point(x, y);
-  if (panel) {
-    const {xs, ys} = plot.lattice;
-    const anchor = [xs[closest(xs, point[0])], ys[closest(ys, point[1])]];
-    const distance = Math.hypot(plot.x(anchor[0]) - x, plot.y(anchor[1]) - y);
-    if (distance <= 5 && distance <= minimum) {
-      state.sample = {id: null, panel, point: anchor};
-      return;
-    }
-  }
-  state.sample = {id, panel, point};
+  const {xs, ys} = plot.lattice;
+  const anchor = [xs[closest(xs, point[0])], ys[closest(ys, point[1])]];
+  const distance = Math.hypot(plot.x(anchor[0]) - x, plot.y(anchor[1]) - y);
+  state.sample = distance <= 5 && distance <= minimum ? {id: null, point: anchor} : {id, point};
 }
 
-function connectSamplingPointer(canvas, panel) {
+function connectSamplingPointer(canvas) {
   canvas.addEventListener('pointerdown', event => {
-    const plot = samplePlots[panel];
-    if (!event.isPrimary || event.button !== 0 || regionDrag || !pointOn(plot, event) || !selection?.trajectories) return;
+    const plot = samplePlot;
+    if (!event.isPrimary || event.button !== 0 || regionDrag || !pointOn(plot, event) || !selection?.trajectory) return;
     if (state.playing) setPlaying(false);
     canvas.setPointerCapture(event.pointerId);
     canvas.focus({preventScroll: true});
@@ -515,16 +488,11 @@ function connectSamplingPointer(canvas, panel) {
     if (regionDrag?.pointerId !== event.pointerId) return;
     const {plot, start} = regionDrag;
     const end = boxEndpoint(plot, canvasPointer(canvas, event));
-    const [x0, y0] = plot.point(...start);
-    const [x1, y1] = plot.point(...end);
-    samplePlots.forEach((other, i) => {
-      const box = zoomBoxes[i];
-      box.hidden = Math.max(Math.abs(end[0] - start[0]), Math.abs(end[1] - start[1])) < 12;
-      box.style.left = `${Math.min(other.x(x0), other.x(x1))}px`;
-      box.style.top = `${Math.min(other.y(y0), other.y(y1))}px`;
-      box.style.width = `${Math.abs(other.x(x1) - other.x(x0))}px`;
-      box.style.height = `${Math.abs(other.y(y1) - other.y(y0))}px`;
-    });
+    zoomBox.hidden = Math.max(Math.abs(end[0] - start[0]), Math.abs(end[1] - start[1])) < 12;
+    zoomBox.style.left = `${Math.min(start[0], end[0])}px`;
+    zoomBox.style.top = `${Math.min(start[1], end[1])}px`;
+    zoomBox.style.width = `${Math.abs(end[0] - start[0])}px`;
+    zoomBox.style.height = `${Math.abs(end[1] - start[1])}px`;
   });
   canvas.addEventListener('pointerup', event => {
     if (regionDrag?.pointerId !== event.pointerId) return;
@@ -533,7 +501,7 @@ function connectSamplingPointer(canvas, panel) {
     clearRegionDrag();
     const size = Math.max(Math.abs(end[0] - start[0]), Math.abs(end[1] - start[1]));
     if (size < 12) {
-      pickSample(panel, plot, end);
+      pickSample(plot, end);
     } else {
       const [x0, y0] = plot.point(...start);
       const [x1, y1] = plot.point(...end);
@@ -593,7 +561,7 @@ function connect() {
     button.dataset.targetSigma = value;
     button.textContent = value;
     button.addEventListener('click', () => {
-      if (state.targetSigma === spread && selection?.trajectories) return;
+      if (state.targetSigma === spread && selection?.trajectory) return;
       state.targetSigma = spread;
       loadSampling();
     });
@@ -608,7 +576,7 @@ function connect() {
     if (point.some((value, i) => Math.abs(value - view.center[i]) > view.bound / state.magnification)) {
       fitSamplingView();
     }
-    state.sample = {id: null, panel: 1, point};
+    state.sample = {id: null, point};
     renderSampling();
   });
   for (const button of all('[data-overlay]')) button.addEventListener('click', () => {
@@ -618,7 +586,7 @@ function connect() {
     button.setAttribute('aria-pressed', String(state.overlays.has(key)));
     renderSampling();
   });
-  $('play').addEventListener('click', () => { if (state.playing || selection?.trajectories) setPlaying(!state.playing); });
+  $('play').addEventListener('click', () => { if (state.playing || selection?.trajectory) setPlaying(!state.playing); });
   $('reset').addEventListener('click', () => {
     setPlaying(false);
     fitSamplingView();
@@ -647,16 +615,14 @@ function connect() {
     pressed('[data-residual]', state.residual, 'residual');
     renderComparison(true);
   });
-  canvases.forEach((canvas, panel) => {
-    connectSamplingPointer(canvas, panel);
-    canvas.addEventListener('keydown', event => {
-      if (!['ArrowLeft', 'ArrowRight'].includes(event.key) || !selection?.trajectories) return;
-      event.preventDefault();
-      const count = manifest.particles;
-      const direction = event.key === 'ArrowRight' ? 1 : -1;
-      state.sample = {id: ((state.sample.id ?? 0) + direction + count) % count, panel, point: null};
-      renderSampling();
-    });
+  connectSamplingPointer(sampleCanvas);
+  sampleCanvas.addEventListener('keydown', event => {
+    if (!['ArrowLeft', 'ArrowRight'].includes(event.key) || !selection?.trajectory) return;
+    event.preventDefault();
+    const count = manifest.particles;
+    const direction = event.key === 'ArrowRight' ? 1 : -1;
+    state.sample = {id: ((state.sample.id ?? 0) + direction + count) % count, point: null};
+    renderSampling();
   });
   [$('magnitude'), $('residual')].forEach((canvas, i) => {
     canvas.addEventListener('click', event => {
