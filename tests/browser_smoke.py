@@ -49,6 +49,7 @@ def run(url, executable):
         expect(sampling.get_by_text("Exact conditional score · Gaussian start", exact=True)).to_be_visible()
         expect(sampling.locator("[data-strength]")).to_have_attribute("min", "0")
         expect(sampling.locator("[data-strength]")).to_have_attribute("max", "8")
+        expect(page.locator("#particle-heading")).to_have_text("Particle 3")
         cover = page.evaluate("""async () => {
           const [{samplingViews}, manifest] = await Promise.all([
             import('./js/plots.js'), fetch('./data/manifest.json').then(r => r.json())
@@ -62,8 +63,8 @@ def run(url, executable):
           const count = manifest.particles, last = manifest.displayFrames.length - 1;
           const views = samplingViews(panels, count, last + 1);
           const {bound, center} = views.auto[0];
-          if (bound !== 2 || views.full.bound !== 2 || center.some(value => value !== 0)) {
-            throw new Error('Expected a centered ±2 starting and fixed viewport');
+          if (bound !== 1.5 || views.full.bound !== 1.5 || center.some(value => value !== 0)) {
+            throw new Error('Expected a centered ±1.5 starting and fixed viewport');
           }
           const spans = [0, 1].map(axis => {
             const xs = Array.from({length: count}, (_, i) => panels[0][2 * (last * count + i) + axis]);
@@ -72,10 +73,27 @@ def run(url, executable):
           return Math.max(...spans) / (2 * views.auto[last].bound);
         }""")
         assert 0.55 < cover < 0.85, cover
+        expect(sampling.get_by_role("button", name="CFG", exact=True)).to_have_attribute("aria-pressed", "true")
+        expect(sampling.get_by_role("button", name="Conditional", exact=True)).to_have_attribute("aria-pressed", "false")
+        page.locator("#baseline").evaluate("""canvas => {
+          const ctx = canvas.getContext('2d');
+          const stroke = ctx.stroke;
+          window.leftStrokeColors = new Set();
+          ctx.stroke = function(...args) {
+            window.leftStrokeColors.add(this.strokeStyle);
+            return stroke.apply(this, args);
+          };
+        }""")
         first = text("#particle-description")
         choose(sampling, "Unconditional")
+        choose(sampling, "Guidance")
         expect(sampling.get_by_role("button", name="Unconditional", exact=True)).to_have_attribute("aria-pressed", "true")
+        left_colors = page.evaluate("[...window.leftStrokeColors]")
+        assert "#299765" in left_colors
+        assert not {"#cb6255", "#397fc5", "#9865c4"}.intersection(left_colors)
         assert text("#particle-description") == first
+        for field in ("Unconditional", "Guidance", "CFG", "Conditional"):
+            choose(sampling, field)
         strength(sampling, 3)
         ready()
         expect(page.locator("#guided-label")).to_have_text("w = 3")
@@ -83,9 +101,18 @@ def run(url, executable):
         ready()
         expect(page.locator("#guided-subtitle")).to_have_text("Same exact conditional score")
         before = text("#particle-description")
+        page.locator("#baseline").focus()
+        page.keyboard.press("ArrowRight")
+        expect(page.locator("#score-inspector-label")).to_have_text("Conditional score")
+        expect(page.locator("#vectors tr")).to_have_count(1)
+        expect(page.locator("#vectors")).to_contain_text("Conditional")
+        assert "sCFG" not in text("#particle-description")
+        page.keyboard.press("ArrowLeft")
         page.locator("#guided").focus()
         page.keyboard.press("ArrowRight")
-        expect(page.locator("#particle-heading")).to_have_text("Particle 2")
+        expect(page.locator("#particle-heading")).to_have_text("Particle 4")
+        expect(page.locator("#score-inspector-label")).to_have_text("Score decomposition")
+        expect(page.locator("#vectors tr")).to_have_count(4)
         assert text("#particle-description") != before
         choose(sampling, "Final")
         assert "σ = 0" in text("#sampling-noise")
@@ -137,7 +164,7 @@ def run(url, executable):
         choose(sampling, "Pause sampling animation")
         assert int(sample_slider.input_value()) > 0
         expect(page.locator("#sampling-density-guide")).to_contain_text("target class density")
-        assert text("#particle-heading") == "Particle 2"
+        assert text("#particle-heading") == "Particle 4"
         choose(sampling, "Class B")
         ready()
         strength(consistency, 0)

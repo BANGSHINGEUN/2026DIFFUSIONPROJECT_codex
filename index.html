@@ -64,12 +64,12 @@
               <div class="range-ends"><span>0</span><span>8</span></div>
             </div>
             <div class="control-field class-control"><span>Target class</span><div class="segments" data-control="class" aria-label="Sampling target class"></div></div>
-            <div class="control-field overlays"><span>Score fields</span>
-              <div class="overlay-group" aria-label="Show score vectors">
-                <button type="button" data-overlay="conditional" aria-pressed="true"><i></i>Conditional</button>
+            <div class="control-field overlays"><span>Right-panel score fields</span>
+              <div class="overlay-group" role="group" aria-label="Right-panel score fields">
+                <button type="button" data-overlay="conditional" aria-pressed="false"><i></i>Conditional</button>
                 <button type="button" data-overlay="unconditional" aria-pressed="false"><i></i>Unconditional</button>
-                <button type="button" data-overlay="guidance" aria-pressed="true"><i></i>Guidance</button>
-                <button type="button" data-overlay="cfg" aria-pressed="false"><i></i>CFG</button>
+                <button type="button" data-overlay="guidance" aria-pressed="false"><i></i>Guidance</button>
+                <button type="button" data-overlay="cfg" aria-pressed="true"><i></i>CFG</button>
               </div>
             </div>
           </div>
@@ -99,9 +99,9 @@
               <label><input type="checkbox" id="zoom" checked> Auto zoom</label>
             </div>
           </div>
-          <div class="figure-note"><span id="sampling-density-guide">Orange outlines show the target class density at the current noise level.</span> Arrows show the score fields at grid intersections. Click a particle to trace its path from the same starting point in both panels and inspect its score.</div>
+          <div class="figure-note"><span id="sampling-density-guide">Orange outlines show the target class density at the current noise level.</span> The left grid shows the conditional score. The right grid shows the selected fields. Click a particle to trace its path from the same starting point in both panels.</div>
           <details class="inspector" id="particle-inspector" open>
-            <summary>Score decomposition <span id="particle-heading"></span></summary>
+            <summary><strong id="score-inspector-label">Score decomposition</strong> <span id="particle-heading"></span></summary>
             <div class="inspector-body">
               <p id="particle-description"></p>
               <div class="table-scroll"><table>

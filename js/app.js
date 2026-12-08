@@ -34,8 +34,8 @@ function binary(name, length) {
 
 const state = {
   target: 'A', w: 8, step: 68, playing: false,
-  overlays: new Set(['conditional', 'guidance']),
-  sample: {id: 0, panel: 1, point: null}, fpPoint: [0, 0], residual: 'normalized',
+  overlays: new Set(['cfg']),
+  sample: {id: null, panel: 1, point: null}, fpPoint: [0, 0], residual: 'normalized',
   trails: true, autoZoom: true,
 };
 
@@ -89,7 +89,7 @@ function updateControls() {
   const saved = manifest.displayFrames[i];
   $('sampling-noise').value = `σ = ${number(manifest.noise[saved])} · step ${saved}/${manifest.solver.steps}`;
   $('sampling-density-guide').textContent = i === 0
-    ? 'The dots start as a standard Gaussian. The solid 1σ circle has radius 1, and the dashed 2σ circle has radius 2.'
+    ? 'The dots start as a standard Gaussian. The 1σ circle has radius 1.'
     : 'Orange outlines show the target class density at the current noise level.';
   for (const name of ['distribution', 'consistency']) {
     $(name + '-frame').value = j;
@@ -163,6 +163,12 @@ async function loadSelection() {
       ready.trajectories = trajectories;
       sampleBounds = samplingViews(trajectories, manifest.particles, manifest.displayFrames.length,
         Math.sqrt(manifest.initialization.displayVariance));
+      if (state.sample.id === null && state.sample.point === null) {
+        const {bound} = sampleBounds.auto[0];
+        const firstVisible = reference.subarray(0, 2 * manifest.particles).findIndex((x, i) =>
+          i % 2 === 0 && Math.abs(x) < bound && Math.abs(reference[i + 1]) < bound);
+        state.sample.id = Math.max(0, firstVisible / 2);
+      }
       status('sampling', '', false);
       diversity?.setReady(true);
       renderSampling();
@@ -215,10 +221,6 @@ function gridScores(frame, sigma, view, {xs, ys}) {
   return scoreCache.get(key);
 }
 
-function panelVector(fields, field, panel) {
-  return panel === 0 && field === 'cfg' ? fields.conditional : fields[field];
-}
-
 function tracePath(plot, values, frame, particle) {
   const {ctx, x, y} = plot;
   const start = positions(values, 0, particle);
@@ -247,10 +249,10 @@ function renderSampling() {
   }
   const plots = canvases.map(canvas => surface(canvas, view.bound, {square: true, center: view.center}));
   const ticks = gridTicks(plots[0]);
-  const arrows = state.overlays.size ? gridScores(frame, sigma, view, ticks) : [];
-  const fieldNames = [...state.overlays];
-  const norms = arrows.flatMap(({fields}) => fieldNames.flatMap(field =>
-    [0, 1].map(panel => Math.hypot(...panelVector(fields, field, panel)))));
+  const arrows = gridScores(frame, sigma, view, ticks);
+  const panelFields = [['conditional'], [...state.overlays]];
+  const visibleFields = [...new Set(panelFields.flat())];
+  const norms = arrows.flatMap(({fields}) => visibleFields.map(field => Math.hypot(...fields[field])));
   norms.sort((a, b) => a - b);
   const spacing = Math.min(ticks.xs[1] - ticks.xs[0], ticks.ys[1] - ticks.ys[0]);
   const cap = Math.min(31, 0.8 * spacing * Math.min(...plots.map(plot => plot.unit)));
@@ -275,8 +277,8 @@ function renderSampling() {
     ctx.fillStyle = '#263d337a';
     ctx.fill();
     for (const {point, fields} of arrows) {
-      for (const field of fieldNames) {
-        arrow(plot, point, panelVector(fields, field, panel), fieldColors[field], scale, cap);
+      for (const field of panelFields[panel]) {
+        arrow(plot, point, fields[field], fieldColors[field], scale, cap);
       }
     }
     if (chosen.id !== null) {
@@ -298,14 +300,17 @@ function renderSampling() {
   const location = id === null ? point : positions(trajectories[panel], frame, id);
   const w = panel ? state.w : 1;
   const vectors = query(location, sigma, state.target, w);
+  $('score-inspector-label').textContent = panel ? 'Score decomposition' : 'Conditional score';
   $('particle-heading').textContent = id === null ? 'Free probe' : `Particle ${id + 1}`;
-  $('particle-description').textContent = `${panel ? $('guided-title').textContent : 'Conditional reference'} · (x, y) = (${number(location[0])}, ${number(location[1])}) · w = ${w}. sCFG = sc + (${w - 1})G. ${sigma === 0 ? 'The reverse ODE has zero velocity at σ = 0.' : 'The raw score points along the reverse step. The same particle ID can occupy different positions across panels.'}`;
-  $('vectors').innerHTML = Object.entries(fieldColors).map(([field, color]) => {
+  const formula = panel ? `sCFG = sc + (${w - 1})G.` : 'The flow uses the conditional score.';
+  $('particle-description').textContent = `${panel ? $('guided-title').textContent : 'Conditional flow'} · (x, y) = (${number(location[0])}, ${number(location[1])}) · w = ${w}. ${formula} ${sigma === 0 ? 'The reverse ODE has zero velocity at σ = 0.' : 'The raw score points along the reverse step. The same particle ID can occupy different positions across panels.'}`;
+  const labels = {conditional: 'Conditional · sᶜ', unconditional: 'Unconditional · sᵤ',
+    guidance: 'Guidance · G', cfg: 'CFG · sCFG'};
+  const rows = panel ? Object.keys(labels) : ['conditional'];
+  $('vectors').innerHTML = rows.map(field => {
     const [x, y] = vectors[field];
-    const labels = {conditional: 'Conditional · sᶜ', unconditional: 'Unconditional · sᵤ',
-      guidance: 'Guidance · G', cfg: 'CFG · sCFG'};
     const values = [x, y, Math.hypot(x, y)].map(value => `<td title="${value}">${number(value)}</td>`).join('');
-    return `<tr><th scope="row"><i class="field-dot" style="--field:${color}"></i>${labels[field]}</th>${values}</tr>`;
+    return `<tr><th scope="row"><i class="field-dot" style="--field:${fieldColors[field]}"></i>${labels[field]}</th>${values}</tr>`;
   }).join('');
 }
 

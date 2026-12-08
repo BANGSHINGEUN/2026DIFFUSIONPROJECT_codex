@@ -36,7 +36,7 @@ export function surface(canvas, bound, {square = false, hero = false, center = [
 export function samplingViews(trajectories, count, frames, priorStd = 1) {
   // Fit the central particle extents from both panels in a single square view.
   const axis = new Float32Array(count);
-  const priorBound = 2 * priorStd;
+  const priorBound = 1.5 * priorStd;
   const auto = Array.from({length: frames}, (_, frame) => {
     const ranges = [0, 1].map(dimension => {
       let low = Infinity, high = -Infinity;
@@ -117,25 +117,19 @@ export function cleanContours(values, meta) {
 export function drawGaussianPrior(plot, std) {
   const {ctx, x, y, unit} = plot;
   clip(plot);
-  for (const multiple of [2, 1]) {
-    const radius = multiple * std;
-    ctx.beginPath();
-    ctx.arc(x(0), y(0), radius * unit, 0, 2 * Math.PI);
-    ctx.lineWidth = multiple === 1 ? 1.4 : 1;
-    ctx.strokeStyle = multiple === 1 ? '#49755e' : '#769983';
-    ctx.setLineDash(multiple === 1 ? [] : [4, 3]);
-    if (multiple === 1) {
-      ctx.fillStyle = '#dbe9dc66';
-      ctx.fill();
-    }
-    ctx.stroke();
-    const label = radius / Math.SQRT2;
-    ctx.font = '700 11px "DM Sans", sans-serif';
-    ctx.textAlign = 'left';
-    ctx.textBaseline = 'bottom';
-    ctx.fillStyle = '#315d46';
-    ctx.fillText(`${multiple}σ`, x(label) + 4, y(label) - 3);
-  }
+  ctx.beginPath();
+  ctx.arc(x(0), y(0), std * unit, 0, 2 * Math.PI);
+  ctx.lineWidth = 1.4;
+  ctx.strokeStyle = '#49755e';
+  ctx.fillStyle = '#dbe9dc66';
+  ctx.fill();
+  ctx.stroke();
+  const label = std / Math.SQRT2;
+  ctx.font = '700 11px "DM Sans", sans-serif';
+  ctx.textAlign = 'left';
+  ctx.textBaseline = 'bottom';
+  ctx.fillStyle = '#315d46';
+  ctx.fillText('1σ', x(label) + 4, y(label) - 3);
   ctx.restore();
 }
 
