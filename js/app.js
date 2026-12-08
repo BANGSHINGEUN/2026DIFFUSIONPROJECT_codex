@@ -1,6 +1,6 @@
 import {makeScoreQuery} from './math.js';
 import {makeDiversity} from './diversity.js';
-import {arrow, chart, cleanContours, clip, colorbar, drawFieldGrid, drawGaussianPrior, drawScoreAddition, drawTrees, fieldColors, fieldGrid,
+import {arrow, chart, cleanContours, clip, colorbar, drawFieldGrid, drawGaussianPrior, drawTrees, fieldColors, fieldGrid,
   grid, gridTicks, heatmap, marker, number, samplingViews, surface} from './plots.js';
 
 const $ = id => document.getElementById(id);
@@ -43,6 +43,7 @@ const state = {
 const canvases = [$('baseline'), $('guided')];
 const zoomBoxes = all('.zoom-box');
 const strengthSliders = all('[data-strength]');
+const scoreFields = Object.keys(fieldColors);
 const samplePlots = [];
 const fpPlots = [];
 const plotsBySection = {
@@ -265,14 +266,12 @@ function renderSampling() {
   const pixels = Math.min(...plots.map(plot => plot.right - plot.left));
   const lattice = fieldGrid(view, pixels, sampleBounds.full.bound / view.bound);
   const arrows = gridScores(frame, effectiveSigma, lattice);
-  const panelFields = [['conditional'], [...state.overlays]];
-  const visibleFields = [...new Set(panelFields.flat())];
-  const norms = arrows.flatMap(({fields}) => visibleFields.map(field => Math.hypot(...fields[field])));
-  norms.sort((a, b) => a - b);
-  const cap = Math.min(31, 0.8 * lattice.spacing * Math.min(...plots.map(plot => plot.unit)));
-  const scale = 0.72 * cap / Math.max(0.00001, norms[Math.floor(0.84 * norms.length)] ?? 1);
+  const panelFields = [['conditional'], scoreFields.filter(field => state.overlays.has(field))];
+  const maxNorm = Math.max(0.00001, ...arrows.flatMap(({fields}) => scoreFields.map(field => Math.hypot(...fields[field]))));
+  const scale = 1.25 * lattice.spacing * Math.min(...plots.map(plot => plot.unit)) / maxNorm;
   plots.forEach((plot, panel) => {
     samplePlots[panel] = plot;
+    plot.lattice = lattice;
     drawFieldGrid(plot, lattice);
     grid(plot, true, ticks);
     drawTrees(plot, shapes, contourMeta, state.target);
@@ -280,6 +279,10 @@ function renderSampling() {
     const values = trajectories[panel];
     const {ctx, x, y} = plot;
     const chosen = state.sample;
+    const location = chosen.id === null ? chosen.point : positions(values, frame, chosen.id);
+    const highlight = panel === 1 && chosen.panel === 1 && panelFields[panel].length
+      && location.every((value, i) => Math.abs(value - view.center[i]) <= view.bound);
+    let selectedFields;
     clip(plot);
     ctx.beginPath();
     const start = frame * manifest.particles * 2;
@@ -292,10 +295,10 @@ function renderSampling() {
     ctx.fillStyle = '#263d337a';
     ctx.fill();
     for (const {point, fields} of arrows) {
-      if (panel && state.overlays.has('guidance')) {
-        drawScoreAddition(plot, point, fields, state.w, {scale, cap, visible: state.overlays});
+      if (highlight && point[0] === location[0] && point[1] === location[1]) {
+        selectedFields = fields;
       } else {
-        for (const field of panelFields[panel]) arrow(plot, point, fields[field], fieldColors[field], scale, cap);
+        for (const field of panelFields[panel]) arrow(plot, point, fields[field], fieldColors[field], scale);
       }
     }
     if (chosen.id !== null && state.trails && frame > 0) {
@@ -306,12 +309,11 @@ function renderSampling() {
       tracePath(plot, values, frame, chosen.id);
       ctx.stroke();
     }
-    const location = chosen.id === null ? chosen.point : positions(values, frame, chosen.id);
-    if (panel && chosen.panel && location.every((value, i) => Math.abs(value - view.center[i]) <= view.bound)) {
-      const scores = query(location, effectiveSigma, state.target, state.w);
-      drawScoreAddition(plot, location, scores, state.w, {scale: Infinity, cap: Math.min(145, pixels * 0.44)});
-    }
     marker(plot, location);
+    if (highlight) {
+      const fields = selectedFields ?? query(location, effectiveSigma, state.target, state.w);
+      for (const field of panelFields[panel]) arrow(plot, location, fields[field], fieldColors[field], scale, true);
+    }
     ctx.restore();
   });
   const {id, panel, point} = state.sample;
@@ -468,7 +470,17 @@ function pickSample(panel, plot, [x, y]) {
       id = i;
     }
   }
-  state.sample = {id, panel, point: plot.point(x, y)};
+  const point = plot.point(x, y);
+  if (panel) {
+    const {xs, ys} = plot.lattice;
+    const anchor = [xs[closest(xs, point[0])], ys[closest(ys, point[1])]];
+    const distance = Math.hypot(plot.x(anchor[0]) - x, plot.y(anchor[1]) - y);
+    if (distance <= 5 && distance <= minimum) {
+      state.sample = {id: null, panel, point: anchor};
+      return;
+    }
+  }
+  state.sample = {id, panel, point};
 }
 
 function connectSamplingPointer(canvas, panel) {
@@ -584,7 +596,9 @@ function connect() {
     const key = button.dataset.overlay;
     if (state.overlays.has(key)) state.overlays.delete(key);
     else state.overlays.add(key);
-    button.setAttribute('aria-pressed', String(state.overlays.has(key)));
+    const active = String(state.overlays.has(key));
+    button.setAttribute('aria-pressed', active);
+    document.querySelector(`[data-score=${key}]`).dataset.active = active;
     renderSampling();
   });
   $('play').addEventListener('click', () => { if (state.playing || selection?.trajectories) setPlaying(!state.playing); });

@@ -45,7 +45,8 @@ def run(url, executable):
         distribution.scroll_into_view_if_needed()
         ready()
         page.evaluate("window.scrollTo(0, 0)")
-        assert page.locator(".katex").count() == 6
+        expect(sampling.locator(".score-key .katex")).to_have_count(4)
+        expect(sampling.locator("[data-overlay]")).to_have_count(3)
         expect(page.locator("#condition")).to_have_text("Nonzero residual detected")
         expect(sampling.get_by_text("Exact conditional score · Gaussian start", exact=True)).to_be_visible()
         expect(sampling.locator("[data-strength]")).to_have_attribute("min", "0")
@@ -87,13 +88,13 @@ def run(url, executable):
         }""")
         first = text("#particle-description")
         choose(sampling, "Unconditional")
-        choose(sampling, "Guidance")
         expect(sampling.get_by_role("button", name="Unconditional", exact=True)).to_have_attribute("aria-pressed", "true")
+        expect(sampling.locator('[data-score="unconditional"]')).to_have_attribute("data-active", "true")
         left_colors = page.evaluate("[...window.leftStrokeColors]")
         assert "#299765" in left_colors
         assert not {"#cb6255", "#397fc5", "#9865c4"}.intersection(left_colors)
         assert text("#particle-description") == first
-        for field in ("Unconditional", "Guidance", "CFG", "Conditional"):
+        for field in ("Unconditional", "CFG", "Conditional"):
             choose(sampling, field)
         strength(sampling, 3)
         ready()
@@ -124,7 +125,7 @@ def run(url, executable):
           ctx.moveTo = function(x, y) { start ??= [x, y]; return moveTo.call(this, x, y); };
           ctx.lineTo = function(x, y) { end ??= [x, y]; return lineTo.call(this, x, y); };
           ctx.stroke = function(...args) {
-            window.plotStrokes.push({color: this.strokeStyle, width: this.lineWidth, dash: this.getLineDash(), start, end});
+            window.plotStrokes.push({color: this.strokeStyle, width: this.lineWidth, start, end});
             return stroke.apply(this, args);
           };
         }""")
@@ -207,17 +208,19 @@ def run(url, executable):
           const {makeScoreQuery} = await import('./js/math.js');
           const dataset = await (await fetch('./data/gmm.json')).json();
           const query = makeScoreQuery(dataset);
-          return [[0, .05, 'A', [0, .03]], [1, .2, 'B', [.42, -.6]],
-                  [0, 1, 'A', [2, -1.5]]].map(([label, sigma, target, pt]) =>
-                    [label, sigma, pt, query(pt, sigma, target, 4)]);
+          return [[0, .05, 'A', [0, .03]], [1, Math.hypot(.2, .02), 'B', [.42, -.6]],
+                  [0, 1, 'A', [2, -1.5]]].flatMap(([label, sigma, target, pt]) =>
+                    [0, 1, 4, 8].map(w => [label, sigma, pt, w, query(pt, sigma, target, w)]));
         }""")
         gmm = Mixture(trees())
-        for label, sigma, pt, js in parity:
+        for label, sigma, pt, w, js in parity:
             c, u, su, guidance = gmm.fields(np.array([pt]), sigma, label)
             np.testing.assert_allclose(js["conditional"], c[0, 1:3], atol=1e-9)
             np.testing.assert_allclose(js["unconditional"], su[0, :2], atol=1e-9)
             np.testing.assert_allclose(js["guidance"], guidance[0], atol=1e-9)
-            np.testing.assert_allclose(js["cfg"], c[0, 1:3] + 3 * guidance[0], atol=1e-9)
+            np.testing.assert_allclose(js["cfg"], (1 - w) * su[0, :2] + w * c[0, 1:3], atol=1e-9)
+            if w in (0, 1):
+                assert js["cfg"] == js["unconditional" if w == 0 else "conditional"]
             np.testing.assert_allclose([js["logConditional"], js["logUnconditional"]],
                                        [c[0, 0], u[0]], atol=1e-9)
 
@@ -293,24 +296,36 @@ def run(url, executable):
         ready()
         expect(noise).to_have_value("28")
         expect(sampling.get_by_role("button", name="0.02", exact=True)).to_have_attribute("aria-pressed", "true")
-        page.evaluate("window.plotStrokes.length = 0")
         choose(sampling, "Example point")
         expect(noise).to_have_value("28")
         expect(page.locator("#particle-heading")).to_have_text("Free probe")
-        diagram = page.evaluate("""() => {
-          const strokes = window.plotStrokes.filter(({width}) => width === 2.5);
-          const endpoints = stroke => [...stroke.start, ...stroke.end];
-          const [guidance, extra] = strokes.filter(({dash}) => dash.length).map(endpoints);
-          const get = color => endpoints(strokes.find(stroke => stroke.color === color));
-          return {guidance, extra, unconditional: get('#cb6255'), conditional: get('#299765'), cfg: get('#9865c4')};
+        choose(sampling, "Unconditional")
+        page.evaluate("window.plotStrokes.length = 0")
+        choose(sampling, "CFG")
+        field = page.evaluate("""() => {
+          const groups = new Map(), colors = ['#cb6255', '#299765', '#9865c4'];
+          for (const {color, width, start, end} of window.plotStrokes.splice(0)) {
+            if (Math.abs(width - 1.35) > 1e-5 || !colors.includes(color)) continue;
+            const key = start.join(',');
+            if (!groups.has(key)) groups.set(key, {});
+            groups.get(key)[color] = {start, end};
+          }
+          return [...groups.values()].find(group => colors.every(color => group[color]));
         }""")
-        for field, next_segment in [("unconditional", "guidance"), ("conditional", "extra")]:
-            np.testing.assert_allclose(diagram[field][2:], diagram[next_segment][:2])
-        np.testing.assert_allclose(diagram["guidance"][2:], diagram["conditional"][2:])
-        np.testing.assert_allclose(diagram["extra"][2:], diagram["cfg"][2:])
-        g, extra = np.array(diagram["guidance"]), np.array(diagram["extra"])
-        assert np.linalg.norm(g[2:] - g[:2]) > 3
-        np.testing.assert_allclose(extra[2:] - extra[:2], 3 * (g[2:] - g[:2]), atol=1e-9)
+        assert field, "Expected an anchor with all three score arrows visible"
+        uncond, cond, cfg = (np.subtract(field[color]["end"], field[color]["start"])
+                             for color in ("#cb6255", "#299765", "#9865c4"))
+        np.testing.assert_allclose(cfg, -3 * uncond + 4 * cond, atol=1e-9)
+        x, y = field["#9865c4"]["start"]
+        guided.click(position={"x": x, "y": y})
+        probe = page.evaluate("""() => Object.fromEntries(window.plotStrokes.splice(0)
+          .filter(({width}) => Math.abs(width - 2.2) < 1e-5).map(({color, start, end}) => [color, {start, end}]))""")
+        assert probe == field
+        choose(sampling, "Unconditional")
+        expect(sampling.locator('[data-score="unconditional"]')).to_have_attribute("data-active", "false")
+        probe = page.evaluate("""() => Object.fromEntries(window.plotStrokes.splice(0)
+          .filter(({width}) => Math.abs(width - 2.2) < 1e-5).map(({color, start, end}) => [color, {start, end}]))""")
+        assert probe == {color: endpoints for color, endpoints in field.items() if color != "#cb6255"}
         choose(sampling, "Play sampling animation")
         choose(sampling, "0.2")
         ready()

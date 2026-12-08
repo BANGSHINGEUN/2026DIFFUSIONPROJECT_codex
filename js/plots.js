@@ -1,6 +1,6 @@
 const d3 = globalThis.d3;
 const INT = new Intl.NumberFormat('en', {maximumSignificantDigits: 3});
-export const fieldColors = {conditional: '#299765', unconditional: '#CB6255', guidance: '#397FC5', cfg: '#9865C4'};
+export const fieldColors = {conditional: '#299765', unconditional: '#CB6255', cfg: '#9865C4'};
 const sequential = '#35624e', orange = '#a46140';
 
 export function number(value) {
@@ -182,90 +182,28 @@ export function drawTrees(plot, contours, meta, target, hero = false) {
   ctx.restore();
 }
 
-export function arrow(plot, point, v, color, scale, cap) {
+export function arrow(plot, point, v, color, scale, highlight = false) {
   const {ctx, x, y} = plot;
   const ax = x(point[0]), ay = y(point[1]);
-  const length = Math.hypot(...v);
-  const unit = Math.min(scale, cap / length);
-  strokeArrow(ctx, [ax, ay], [ax + v[0] * unit, ay - v[1] * unit], color);
-}
-
-function strokeArrow(ctx, [ax, ay], [bx, by], color, width = 1.35, dash = []) {
-  const dx = bx - ax, dy = by - ay;
+  const dx = v[0] * scale, dy = -v[1] * scale;
   const length = Math.hypot(dx, dy);
-  if (length < 1.3) return;
-  const angle = Math.atan2(dy, dx), head = Math.min(width > 2 ? 8 : 5, length * 0.4);
-  ctx.strokeStyle = color;
-  ctx.lineWidth = width;
+  if (length < 1) return;
+  const bx = ax + dx, by = ay + dy;
+  const angle = Math.atan2(dy, dx), head = Math.min(5, length * 0.4);
   ctx.beginPath();
   ctx.moveTo(ax, ay);
   ctx.lineTo(bx, by);
-  if (dash.length) {
-    ctx.setLineDash(dash);
-    ctx.stroke();
-    ctx.setLineDash([]);
-    ctx.beginPath();
-  }
   ctx.moveTo(bx - head * Math.cos(angle - 0.5), by - head * Math.sin(angle - 0.5));
   ctx.lineTo(bx, by);
   ctx.lineTo(bx - head * Math.cos(angle + 0.5), by - head * Math.sin(angle + 0.5));
-  ctx.stroke();
-}
-
-export function drawScoreAddition(plot, point, {unconditional, conditional, cfg}, w, {scale, cap, visible}) {
-  const {ctx, x, y, left, right, top, bottom} = plot;
-  const origin = [x(point[0]), y(point[1])];
-  const highlight = !visible;
-  const shown = field => highlight || visible.has(field);
-  const vectors = shown('cfg') ? [unconditional, conditional, cfg] : [unconditional, conditional];
-  let unit = Math.min(scale, cap / Math.max(...vectors.map(v => Math.hypot(...v)), 1e-8));
   if (highlight) {
-    // Fit the construction around the probe with one scale for all vectors.
-    for (const [dx, dy] of vectors) {
-      if (dx !== 0) unit = Math.min(unit, Math.max(25, dx > 0 ? right - origin[0] - 14 : origin[0] - left - 14) / Math.abs(dx));
-      if (dy !== 0) unit = Math.min(unit, Math.max(25, dy > 0 ? origin[1] - top - 14 : bottom - origin[1] - 14) / Math.abs(dy));
-    }
-  }
-  const end = ([dx, dy]) => [origin[0] + dx * unit, origin[1] - dy * unit];
-  const u = end(unconditional), c = end(conditional), guided = end(cfg);
-  const segments = [
-    ['guidance', u, c, 'G', highlight ? [5, 3] : [2, 2]],
-    ['guidance', c, guided, `${w - 1}G`, highlight ? [2, 4] : [1, 2], !shown('cfg') || w <= 1],
-    ['unconditional', origin, u, w === 0 ? 'sᵤ = CFG' : 'sᵤ'],
-    ['conditional', origin, c, w === 1 ? 's꜀ = CFG' : 's꜀'],
-    ['cfg', origin, guided, 'CFG', [], w === 0 && shown('unconditional') || w === 1 && shown('conditional')],
-  ].filter(([field, , , , , hide]) => !hide && shown(field));
-  if (highlight) {
-    for (const [, from, to] of segments) strokeArrow(ctx, from, to, '#fffefa', 5.5);
-  }
-  for (const [field, from, to, , dash] of segments) {
-    strokeArrow(ctx, from, to, fieldColors[field], highlight ? 2.5 : 1.25, dash);
-  }
-  if (!highlight) return;
-
-  ctx.font = '700 12px "DM Sans", sans-serif';
-  ctx.textAlign = 'center';
-  ctx.textBaseline = 'middle';
-  const overlap = Math.hypot(c[0] - u[0], c[1] - u[1]) < 5
-    && Math.hypot(guided[0] - c[0], guided[1] - c[1]) < 5;
-  const labels = overlap ? [['cfg', origin, guided, 'Scores overlap']] : segments;
-  for (const [field, from, to, label] of labels) {
-    const dx = to[0] - from[0], dy = to[1] - from[1];
-    const length = Math.hypot(dx, dy);
-    if (length < 6) continue;
-    const guide = field === 'guidance';
-    const x = guide ? (from[0] + to[0]) / 2 - 11 * dy / length : to[0] + 12 * dx / length;
-    const y = guide ? (from[1] + to[1]) / 2 + 11 * dx / length : to[1] + 12 * dy / length;
-    const padding = 3 + ctx.measureText(label).width / 2;
     ctx.strokeStyle = '#fffefa';
-    ctx.lineWidth = 3;
-    ctx.lineJoin = 'round';
-    ctx.fillStyle = fieldColors[field];
-    const px = Math.max(left + padding, Math.min(right - padding, x));
-    const py = Math.max(top + 8, Math.min(bottom - 8, y));
-    ctx.strokeText(label, px, py);
-    ctx.fillText(label, px, py);
+    ctx.lineWidth = 4;
+    ctx.stroke();
   }
+  ctx.strokeStyle = color;
+  ctx.lineWidth = highlight ? 2.2 : 1.35;
+  ctx.stroke();
 }
 
 const cream = [250, 248, 238], negative = [48, 110, 166], positive = [180, 68, 49];

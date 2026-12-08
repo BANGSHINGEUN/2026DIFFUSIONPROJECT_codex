@@ -69,11 +69,30 @@
             </div>
             <div class="control-field overlays"><span>Right-panel grid fields</span>
               <div class="overlay-group" role="group" aria-label="Right-panel grid fields">
-                <button type="button" data-overlay="conditional" aria-pressed="false"><i></i>Conditional</button>
-                <button type="button" data-overlay="unconditional" aria-pressed="false"><i></i>Unconditional</button>
-                <button type="button" data-overlay="guidance" aria-pressed="false"><i></i>Guidance</button>
-                <button type="button" data-overlay="cfg" aria-pressed="true"><i></i>CFG</button>
+                <button type="button" data-overlay="unconditional" aria-pressed="false" aria-describedby="score-unconditional"><i></i>Unconditional</button>
+                <button type="button" data-overlay="conditional" aria-pressed="false" aria-describedby="score-conditional"><i></i>Conditional</button>
+                <button type="button" data-overlay="cfg" aria-pressed="true" aria-describedby="score-cfg"><i></i>CFG</button>
               </div>
+            </div>
+          </div>
+          <div class="score-key" role="group" aria-label="Score fields and their flows">
+            <div class="score-definitions">
+              <div class="score-definition" data-score="unconditional" data-active="false">
+                <span>Unconditional flow</span>
+                <div id="score-unconditional" data-tex="s_u=\nabla_x\log p_t(x)"></div>
+              </div>
+              <div class="score-definition" data-score="conditional" data-active="false">
+                <span>Conditional flow</span>
+                <div id="score-conditional" data-tex="s_c=\nabla_x\log p_t(x\mid c)"></div>
+              </div>
+              <div class="score-definition" data-score="cfg" data-active="true">
+                <span>CFG flow</span>
+                <div id="score-cfg" data-tex="s_{\mathrm{CFG}}=(1-w)s_u+w s_c"></div>
+              </div>
+            </div>
+            <div class="score-rule">
+              <span data-tex="\frac{dx}{dt}=-\tfrac12 s(x,t),\quad t\downarrow 0"></span>
+              <p>The score <i>s</i> determines the flow. As <i>t</i> decreases, steps point along its arrows. The buttons show fields, and <i>w</i> sets the right-hand trajectory.</p>
             </div>
           </div>
           <p class="load-status" id="sampling-status" role="status">Loading sampling data…</p>
@@ -116,18 +135,14 @@
           </div>
           <div class="figure-note" id="sampling-plot-guide">
             <span id="sampling-density-guide">Orange outlines show the fixed target class density at t = 0.</span>
-            Drag a box to zoom both panels. Click a point in the right grid to see how the scores add.
+            Drag a box to zoom both panels. Click a particle to trace it or probe a point in the right grid. All score arrows share one scale per view.
             <button type="button" id="score-example" aria-controls="guided">Example point</button>
             <p class="probe-readout"><strong id="particle-heading"></strong> <span id="particle-description"></span></p>
           </div>
         </div>
 
-        <div class="method" id="method">
+        <div class="method sampling-method" id="method">
           <div><h3>What guidance changes</h3><p>At <i>w</i> = 1 the flow uses the exact conditional score. To recover the true conditional distribution, the continuous-time flow must start from the matching noisy class density. Here the common Gaussian start isolates the effect of changing the score. At <i>w</i> = 0 the score is unconditional. Above 1, CFG extrapolates the score and can redistribute samples.</p></div>
-          <div class="equations">
-            <div data-tex="G_t=s_c-s_u,\qquad s_{\rm CFG}=s_u+wG_t=s_c+(w-1)G_t"></div>
-            <div data-tex="\frac{dx}{d\sigma}=-\sigma s_{\rm CFG},\qquad t=\sigma^2"></div>
-          </div>
         </div>
       </section>
 
