@@ -1,6 +1,6 @@
 import {makeScoreQuery} from './math.js';
 import {makeDiversity} from './diversity.js';
-import {arrow, chart, cleanContours, clip, colorbar, connectScoreTips, drawFieldGrid, drawGaussianPrior, drawTrees, fieldColors, fieldGrid,
+import {arrow, chart, cleanContours, clip, colorbar, drawFieldGrid, drawGaussianPrior, drawTrees, fieldColors, fieldGrid,
   grid, gridTicks, heatmap, marker, number, samplingViews, surface} from './plots.js';
 
 const $ = id => document.getElementById(id);
@@ -177,13 +177,14 @@ async function loadSampling() {
   diversity?.setReady(false);
   status('sampling', `Loading target σ = ${spread} · class ${ready.target} · w = ${ready.w}…`, true);
   try {
-    const [reference, guided, densities] = await Promise.all([binary(trajectory(1), length), binary(trajectory(ready.w), length),
+    const [reference, unguided, guided, densities] = await Promise.all([
+      binary(trajectory(1), length), binary(trajectory(0), length), binary(trajectory(ready.w), length),
       targetShapes.has(spread) ? null : binary(contourMeta.file, 2 * contourMeta.side ** 2)]);
     if (ticket !== samplingTicket) return;
     const trajectories = [reference, guided];
     if (densities) targetShapes.set(spread, cleanContours(densities, contourMeta));
     Object.assign(ready, {trajectories, contourMeta, shapes: targetShapes.get(spread), spread});
-    sampleBounds = samplingViews(trajectories, manifest.particles, manifest.displayFrames.length,
+    sampleBounds = samplingViews([reference, unguided], manifest.particles, manifest.displayFrames.length,
       Math.sqrt(manifest.initialization.displayVariance));
     if (state.sample.id === null && state.sample.point === null) {
       const {bound} = sampleBounds.auto[0];
@@ -254,8 +255,15 @@ function tracePath(plot, values, frame, particle) {
 }
 
 function drawSamplingScores(plot, point, fields, names, scale, highlight = false) {
-  if (names.length === scoreFields.length) connectScoreTips(plot, point, fields, scale, highlight);
-  for (const name of names) arrow(plot, point, fields[name], fieldColors[name], scale, highlight);
+  for (const name of names) {
+    const guide = name === 'guidance';
+    const vector = guide ? fields.guidance.map(value => state.w * value) : fields[name];
+    arrow(plot, point, vector, fieldColors[name], scale, {
+      offset: guide ? fields.unconditional : null,
+      dash: guide ? [2, 1.5] : name === 'cfg' ? [3, 2] : null,
+      highlight,
+    });
+  }
 }
 
 function renderSampling() {
@@ -272,7 +280,13 @@ function renderSampling() {
   const lattice = fieldGrid(view, pixels, sampleBounds.full.bound / view.bound);
   const arrows = gridScores(frame, effectiveSigma, lattice);
   const panelFields = [['conditional'], scoreFields.filter(field => state.overlays.has(field))];
-  const maxNorm = Math.max(0.00001, ...arrows.flatMap(({fields}) => scoreFields.map(field => Math.hypot(...fields[field]))));
+  // CFG's norm is convex in w. Its largest value over the slider's range is at an endpoint.
+  const maxW = manifest.presets.at(-1);
+  const maxNorm = Math.max(0.00001, ...arrows.map(({fields: {conditional, unconditional, guidance}}) => {
+    const maxCfg = unconditional.map((value, axis) => value + maxW * guidance[axis]);
+    return Math.max(Math.hypot(...conditional), Math.hypot(...unconditional),
+      maxW * Math.hypot(...guidance), Math.hypot(...maxCfg));
+  }));
   const scale = 1.25 * lattice.spacing * Math.min(...plots.map(plot => plot.unit)) / maxNorm;
   plots.forEach((plot, panel) => {
     samplePlots[panel] = plot;
@@ -588,7 +602,7 @@ function connect() {
   $('target-noise-control').hidden = Object.keys(targetProfiles).length === 0;
   $('score-example').addEventListener('click', () => {
     setPlaying(false);
-    const point = [0, 0.16];
+    const point = state.target === 'A' ? [0.15, -0.30] : [0.30, -0.15];
     const frame = closest(manifest.displayFrames, state.step);
     const view = state.region ?? (state.autoZoom ? sampleBounds.auto[frame] : sampleBounds.full);
     if (point.some((value, i) => Math.abs(value - view.center[i]) > view.bound / state.magnification)) {

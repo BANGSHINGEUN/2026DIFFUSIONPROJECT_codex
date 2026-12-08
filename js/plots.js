@@ -1,6 +1,6 @@
 const d3 = globalThis.d3;
 const INT = new Intl.NumberFormat('en', {maximumSignificantDigits: 3});
-export const fieldColors = {conditional: '#299765', unconditional: '#CB6255', cfg: '#9865C4'};
+export const fieldColors = {conditional: '#299765', unconditional: '#CB6255', guidance: '#305F94', cfg: '#9865C4'};
 const sequential = '#35624e', orange = '#a46140';
 
 export function number(value) {
@@ -34,7 +34,7 @@ export function surface(canvas, bound, {square = false, hero = false, center = [
 }
 
 export function samplingViews(trajectories, count, frames, priorStd = 1) {
-  // Fit the central particle extents from both panels in a single square view.
+  // Fit the central particle extents of the reference trajectories in one square view.
   const axis = new Float32Array(count);
   const priorBound = 1.5 * priorStd;
   const auto = Array.from({length: frames}, (_, frame) => {
@@ -186,42 +186,7 @@ function scoreTip([x, y], [vx, vy], scale) {
   return [x + vx * scale, y - vy * scale];
 }
 
-export function connectScoreTips(plot, point, {unconditional, conditional, cfg}, scale, highlight) {
-  const {ctx, x, y} = plot;
-  const origin = [x(point[0]), y(point[1])];
-  const [u, c, guided] = [unconditional, conditional, cfg].map(score => scoreTip(origin, score, scale));
-  const segments = [[u, c]];
-  // At w = 0, the second segment would overlap the first in reverse.
-  if (guided[0] !== u[0] || guided[1] !== u[1]) segments.push([c, guided]);
-  ctx.beginPath();
-  for (const [from, to] of segments) {
-    if (Math.hypot(to[0] - from[0], to[1] - from[1]) < 1.5) continue;
-    ctx.moveTo(...from);
-    ctx.lineTo(...to);
-  }
-  ctx.save();
-  ctx.lineCap = 'butt';
-  ctx.setLineDash(highlight ? [4, 2] : [2.5, 2]);
-  ctx.lineWidth = highlight ? 1.6 : 1.1;
-  ctx.strokeStyle = highlight ? '#305f94' : '#305f94a6';
-  ctx.stroke();
-  ctx.restore();
-}
-
-export function arrow(plot, point, v, color, scale, highlight = false) {
-  const {ctx, x, y} = plot;
-  const ax = x(point[0]), ay = y(point[1]);
-  const [bx, by] = scoreTip([ax, ay], v, scale);
-  const dx = bx - ax, dy = by - ay;
-  const length = Math.hypot(dx, dy);
-  if (length < 1) return;
-  const angle = Math.atan2(dy, dx), head = Math.min(5, length * 0.4);
-  ctx.beginPath();
-  ctx.moveTo(ax, ay);
-  ctx.lineTo(bx, by);
-  ctx.moveTo(bx - head * Math.cos(angle - 0.5), by - head * Math.sin(angle - 0.5));
-  ctx.lineTo(bx, by);
-  ctx.lineTo(bx - head * Math.cos(angle + 0.5), by - head * Math.sin(angle + 0.5));
+function strokeScore(ctx, color, highlight) {
   if (highlight) {
     ctx.strokeStyle = '#fffefa';
     ctx.lineWidth = 4;
@@ -230,6 +195,31 @@ export function arrow(plot, point, v, color, scale, highlight = false) {
   ctx.strokeStyle = color;
   ctx.lineWidth = highlight ? 2.2 : 1.35;
   ctx.stroke();
+}
+
+export function arrow(plot, point, v, color, scale, {offset, dash, highlight} = {}) {
+  const {ctx, x, y} = plot;
+  const origin = [x(point[0]), y(point[1])];
+  const [ax, ay] = offset ? scoreTip(origin, offset, scale) : origin;
+  const [bx, by] = scoreTip([ax, ay], v, scale);
+  const dx = bx - ax, dy = by - ay;
+  const length = Math.hypot(dx, dy);
+  if (length < 0.2) return;
+  const angle = Math.atan2(dy, dx), head = Math.min(5, length * 0.4);
+  ctx.beginPath();
+  ctx.moveTo(ax, ay);
+  ctx.lineTo(bx, by);
+  if (dash) {
+    const dashScale = Math.min(1, length / (dash[0] + 1.5 * dash[1]));
+    ctx.setLineDash(dash.map(value => value * dashScale));
+    strokeScore(ctx, color, highlight);
+    ctx.setLineDash([]);
+    ctx.beginPath();
+  }
+  ctx.moveTo(bx - head * Math.cos(angle - 0.5), by - head * Math.sin(angle - 0.5));
+  ctx.lineTo(bx, by);
+  ctx.lineTo(bx - head * Math.cos(angle + 0.5), by - head * Math.sin(angle + 0.5));
+  strokeScore(ctx, color, highlight);
 }
 
 const cream = [250, 248, 238], negative = [48, 110, 166], positive = [180, 68, 49];

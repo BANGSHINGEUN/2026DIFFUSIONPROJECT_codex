@@ -78,14 +78,18 @@
                 <span class="score-name" id="score-name-conditional">Conditional flow</span>
                 <span id="score-conditional" data-tex="s_c=\nabla_x\log p_t(x\mid c)"></span>
               </button>
+              <button class="score-definition" type="button" data-overlay="guidance" aria-pressed="false" aria-controls="guided" aria-labelledby="score-name-guidance" aria-describedby="score-guidance">
+                <span class="score-name" id="score-name-guidance">Guidance</span>
+                <span id="score-guidance" data-tex="w(s_c-s_u)"></span>
+              </button>
               <button class="score-definition" type="button" data-overlay="cfg" aria-pressed="true" aria-controls="guided" aria-labelledby="score-name-cfg" aria-describedby="score-cfg">
                 <span class="score-name" id="score-name-cfg">CFG flow</span>
-                <span id="score-cfg" data-tex="s_{\mathrm{CFG}}=(1-w)s_u+w s_c"></span>
+                <span id="score-cfg" data-tex="s_{\mathrm{CFG}}=s_u+w(s_c-s_u)"></span>
               </button>
             </div>
             <div class="score-rule">
               <span data-tex="\frac{dx}{dt}=-\tfrac12 s(x,t),\quad t\downarrow 0"></span>
-              <p>Click a formula to toggle its field in the right grid. Turn on all three to connect their arrow tips. As <i>t</i> decreases, steps point along the score arrows.</p>
+              <p>Click a formula to toggle its field in the right grid. Dashed blue adds the guidance term from the unconditional tip. Dashed purple shows the CFG result.</p>
             </div>
           </div>
           <p class="load-status" id="sampling-status" role="status">Loading sampling data…</p>
@@ -128,7 +132,7 @@
           </div>
           <div class="figure-note" id="sampling-plot-guide">
             <span id="sampling-density-guide">Orange outlines show the fixed target class density at t = 0.</span>
-            Drag a box to zoom both panels. Click a particle to trace it or probe a point in the right grid. All score arrows share one scale per view.
+            Drag a box to zoom both panels. Click a particle to trace it or probe a point in the right grid. Changing <i>w</i> keeps the grid and arrow scale fixed.
             <button type="button" id="score-example" aria-controls="guided">Example point</button>
             <p class="probe-readout"><strong id="particle-heading"></strong> <span id="particle-description"></span></p>
           </div>

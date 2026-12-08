@@ -45,8 +45,8 @@ def run(url, executable):
         distribution.scroll_into_view_if_needed()
         ready()
         page.evaluate("window.scrollTo(0, 0)")
-        expect(sampling.locator(".score-key .katex")).to_have_count(4)
-        expect(sampling.locator(".score-key button[data-overlay]")).to_have_count(3)
+        expect(sampling.locator(".score-key .katex")).to_have_count(5)
+        expect(sampling.locator(".score-key button[data-overlay]")).to_have_count(4)
         expect(sampling.locator(".toolbar [data-overlay]")).to_have_count(0)
         expect(page.locator("#condition")).to_have_text("Nonzero residual detected")
         expect(sampling.get_by_text("Exact conditional score · Gaussian start", exact=True)).to_be_visible()
@@ -92,7 +92,7 @@ def run(url, executable):
         expect(sampling.get_by_role("button", name="Unconditional flow", exact=True)).to_have_attribute("aria-pressed", "true")
         left_colors = page.evaluate("[...window.leftStrokeColors]")
         assert "#299765" in left_colors
-        assert not {"#cb6255", "#397fc5", "#9865c4"}.intersection(left_colors)
+        assert not {"#cb6255", "#305f94", "#9865c4"}.intersection(left_colors)
         assert text("#particle-description") == first
         for field in ("Unconditional flow", "CFG flow", "Conditional flow"):
             choose(sampling, field)
@@ -119,22 +119,14 @@ def run(url, executable):
           const canvas = document.querySelector('#guided');
           const ctx = canvas.getContext('2d');
           const {beginPath, moveTo, lineTo, stroke} = ctx;
-          let start, end, nextStart, nextEnd;
+          let start, end;
           window.plotStrokes = [];
-          ctx.beginPath = function() { start = end = nextStart = nextEnd = null; return beginPath.call(this); };
-          ctx.moveTo = function(x, y) {
-            if (end) nextStart ??= [x, y];
-            else start = [x, y];
-            return moveTo.call(this, x, y);
-          };
-          ctx.lineTo = function(x, y) {
-            if (nextStart) nextEnd ??= [x, y];
-            else end ??= [x, y];
-            return lineTo.call(this, x, y);
-          };
+          ctx.beginPath = function() { start = end = null; return beginPath.call(this); };
+          ctx.moveTo = function(x, y) { start ??= [x, y]; return moveTo.call(this, x, y); };
+          ctx.lineTo = function(x, y) { end ??= [x, y]; return lineTo.call(this, x, y); };
           ctx.stroke = function(...args) {
             window.plotStrokes.push({color: this.strokeStyle, width: this.lineWidth, start, end,
-              nextStart, nextEnd, dashed: this.getLineDash().length > 0});
+              dashed: this.getLineDash().length > 0});
             return stroke.apply(this, args);
           };
         }""")
@@ -309,42 +301,60 @@ def run(url, executable):
         expect(noise).to_have_value("28")
         expect(page.locator("#particle-heading")).to_have_text("Free probe")
         choose(sampling, "Unconditional flow")
+        choose(sampling, "Guidance")
+        assert page.evaluate("window.plotStrokes.some(s => s.color === '#305f94' && s.dashed)")
         page.evaluate("window.plotStrokes.length = 0")
         choose(sampling, "CFG flow")
-        result = page.evaluate("""() => {
+        field = page.evaluate("""() => {
           const groups = new Map(), colors = ['#cb6255', '#299765', '#9865c4'];
           const strokes = window.plotStrokes.splice(0);
-          for (const {color, width, start, end} of strokes) {
+          for (const {color, width, start, end, dashed} of strokes) {
             if (Math.abs(width - 1.35) > 1e-5 || !colors.includes(color)) continue;
+            if (dashed !== (color === '#9865c4')) continue;
             const key = start.join(',');
             if (!groups.has(key)) groups.set(key, {});
             groups.get(key)[color] = {start, end};
           }
-          const connectors = strokes.filter(stroke => stroke.dashed && stroke.nextEnd);
-          const eq = (a, b) => a[0] === b[0] && a[1] === b[1];
-          const field = [...groups.values()].find(group => colors.every(color => group[color])
-            && connectors.some(line => eq(line.start, group[colors[0]].end)
-              && eq(line.end, group[colors[1]].end) && eq(line.nextStart, group[colors[1]].end)
-              && eq(line.nextEnd, group[colors[2]].end)));
-          return {field, connectorCount: connectors.length};
+          const guides = strokes.filter(stroke => stroke.dashed && stroke.color === '#305f94');
+          const near = (a, b) => Math.hypot(a[0] - b[0], a[1] - b[1]) < 1e-8;
+          for (const group of groups.values()) {
+            if (!colors.every(color => group[color])) continue;
+            const guide = guides.find(line => near(line.start, group[colors[0]].end)
+              && near(line.end, group[colors[2]].end));
+            if (guide) return {...group, '#305f94': {start: guide.start, end: guide.end}};
+          }
         }""")
-        field = result["field"]
-        assert result["connectorCount"] > 1, "Expected dashed connections across the grid"
-        assert field, "Expected dashed segments through the three displayed arrow tips"
-        uncond, cond, cfg = (np.subtract(field[color]["end"], field[color]["start"])
-                             for color in ("#cb6255", "#299765", "#9865c4"))
-        np.testing.assert_allclose(cfg, -3 * uncond + 4 * cond, atol=1e-9)
+        assert field, "Expected the dashed guidance term between the unconditional and CFG tips"
+
+        def delta(arrows, color):
+            return np.subtract(arrows[color]["end"], arrows[color]["start"])
+
+        uncond, cond = (delta(field, color) for color in ("#cb6255", "#299765"))
+        np.testing.assert_allclose(delta(field, "#305f94"), 4 * (cond - uncond), atol=1e-9)
+        np.testing.assert_allclose(delta(field, "#9865c4"), uncond + 4 * (cond - uncond), atol=1e-9)
         x, y = field["#9865c4"]["start"]
         guided.click(position={"x": x, "y": y})
-        probe = page.evaluate("""() => Object.fromEntries(window.plotStrokes.splice(0)
-          .filter(({width}) => Math.abs(width - 2.2) < 1e-5).map(({color, start, end}) => [color, {start, end}]))""")
+
+        def highlighted_fields():
+            return page.evaluate("""() => Object.fromEntries(window.plotStrokes.splice(0)
+              .filter(({width, color, dashed}) => Math.abs(width - 2.2) < 1e-5
+                && dashed === ['#305f94', '#9865c4'].includes(color))
+              .map(({color, start, end}) => [color, {start, end}]))""")
+
+        probe = highlighted_fields()
         assert probe == field
-        choose(sampling, "Unconditional flow")
-        expect(sampling.locator('[data-overlay="unconditional"]')).to_have_attribute("aria-pressed", "false")
+        strength(sampling, 8)
+        ready()
+        stronger = highlighted_fields()
+        assert stronger["#cb6255"] == field["#cb6255"]
+        assert stronger["#299765"] == field["#299765"]
+        np.testing.assert_allclose(delta(stronger, "#305f94"), 2 * delta(field, "#305f94"), atol=1e-9)
+        np.testing.assert_allclose(delta(stronger, "#9865c4"), uncond + 8 * (cond - uncond), atol=1e-9)
+        expect(noise).to_have_value("28")
+        choose(sampling, "CFG flow")
+        assert "#305f94" in highlighted_fields()
+        choose(sampling, "Guidance")
         assert page.evaluate("window.plotStrokes.every(stroke => !stroke.dashed)")
-        probe = page.evaluate("""() => Object.fromEntries(window.plotStrokes.splice(0)
-          .filter(({width}) => Math.abs(width - 2.2) < 1e-5).map(({color, start, end}) => [color, {start, end}]))""")
-        assert probe == {color: endpoints for color, endpoints in field.items() if color != "#cb6255"}
         choose(sampling, "Play sampling animation")
         choose(sampling, "0.2")
         ready()
