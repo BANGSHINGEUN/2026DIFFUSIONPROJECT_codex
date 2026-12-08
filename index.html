@@ -77,11 +77,17 @@
           <div class="sampler-plots paired">
             <figure class="plot-card">
               <figcaption><div><strong>Conditional flow</strong><small>Exact conditional score · Gaussian start</small></div><span class="value-tag">w = 1</span></figcaption>
-              <canvas id="baseline" tabindex="0" aria-label="Conditional score trajectories from the standard Gaussian. Use left and right arrows to select a particle." aria-describedby="sampling-density-guide"></canvas>
+              <div class="sampling-viewport">
+                <canvas id="baseline" tabindex="0" aria-label="Conditional score trajectories from the standard Gaussian. Use left and right arrows to select a particle." aria-describedby="sampling-plot-guide"></canvas>
+                <div class="zoom-box" hidden aria-hidden="true"></div>
+              </div>
             </figure>
             <figure class="plot-card">
               <figcaption><div><strong id="guided-title">CFG flow</strong><small id="guided-subtitle">Extrapolated score · shared start</small></div><span class="value-tag accent" id="guided-label">w = 8</span></figcaption>
-              <canvas id="guided" tabindex="0" aria-label="Selected score flow trajectories. Use left and right arrows to select a particle." aria-describedby="sampling-density-guide"></canvas>
+              <div class="sampling-viewport">
+                <canvas id="guided" tabindex="0" aria-label="Selected score flow trajectories. Use left and right arrows to select a particle." aria-describedby="sampling-plot-guide"></canvas>
+                <div class="zoom-box" hidden aria-hidden="true"></div>
+              </div>
             </figure>
           </div>
           <div class="transport">
@@ -100,10 +106,11 @@
             </div>
             <div class="scrub viewport-zoom">
               <div><label for="sampling-zoom">Zoom</label><output id="sampling-zoom-value" for="sampling-zoom">1×</output></div>
-              <input id="sampling-zoom" type="range" min="1" max="3" step="0.25" value="1" aria-controls="baseline guided">
+              <input id="sampling-zoom" type="range" min="1" max="12" step="0.25" value="1" aria-controls="baseline guided">
             </div>
+            <button type="button" id="fit-sampling-view" aria-controls="baseline guided">Fit view</button>
           </div>
-          <div class="figure-note"><span id="sampling-density-guide">Orange outlines show the target class density at the current noise level.</span> The left grid shows the conditional score. The right grid shows the selected fields. Click a particle to trace its path from the same starting point in both panels.</div>
+          <div class="figure-note" id="sampling-plot-guide"><span id="sampling-density-guide">Orange outlines show the target class density at the current noise level.</span> Drag a box on either plot to zoom both views to that region. Click a particle to trace it. Use Fit view to zoom back out at the current noise level.</div>
           <details class="inspector" id="particle-inspector" open>
             <summary><strong id="score-inspector-label">Score decomposition</strong> <span id="particle-heading"></span></summary>
             <div class="inspector-body">

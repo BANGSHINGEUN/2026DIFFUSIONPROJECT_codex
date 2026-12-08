@@ -1,6 +1,7 @@
 """Exercise the published static entry point with Chromium and Playwright."""
 import argparse
 from pathlib import Path
+import re
 import sys
 
 import numpy as np
@@ -248,6 +249,33 @@ def run(url, executable):
         strength(diversity, 1)
         ready()
         expect(diversity.locator("#trace-branch")).to_be_hidden()
+
+        choose(sampling, "Reset")
+        guided = page.locator("#guided")
+        guided.scroll_into_view_if_needed()
+        box = guided.bounding_box()
+        side = min(box["width"], box["height"]) - 48
+        cx, cy = box["x"] + box["width"] / 2, box["y"] + box["height"] / 2
+        selected = text("#particle-heading")
+        page.mouse.move(cx + 0.12 * side, cy - 0.34 * side)
+        page.mouse.down()
+        page.mouse.move(cx + 0.39 * side, cy - 0.10 * side, steps=5)
+        expect(sampling.locator(".zoom-box:visible")).to_have_count(2)
+        page.mouse.up()
+        expect(sampling.locator(".zoom-box:visible")).to_have_count(0)
+        assert float(sampling.locator("#sampling-zoom").input_value()) > 3
+        assert text("#particle-heading") == selected
+        for frame in (2, 4):
+            sampling.locator("#sampling-frame").fill(str(frame))
+            guided.scroll_into_view_if_needed()
+            click_box = guided.bounding_box()
+            guided.click(position={"x": click_box["width"] / 2, "y": click_box["height"] / 2})
+            location = re.search(r"\(x, y\) = \(([\d.]+), ([\d.]+)\)", text("#particle-description"))
+            assert location, text("#particle-description")
+            np.testing.assert_allclose([float(v) for v in location.groups()], [0.765, 0.66], atol=0.04)
+        choose(sampling, "Fit view")
+        expect(sampling.locator("#sampling-zoom")).to_have_value("1")
+        expect(sampling.locator("#sampling-frame")).to_have_value("4")
 
         page.set_viewport_size({"width": 390, "height": 844})
         page.reload(wait_until="networkidle")

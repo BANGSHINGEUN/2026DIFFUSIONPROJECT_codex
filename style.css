@@ -75,12 +75,17 @@ h2{font:570 clamp(31px,4.15vw,55px)/1.05 var(--serif);color:var(--deep);letter-s
 .value-tag.accent{background:#e5eee3;border-color:#d4e0d2;color:#2c5642}
 .plot-card canvas{display:block;width:100%;height:clamp(205px,24.8vw,370px)}
 .plot-card canvas[tabindex]{cursor:crosshair}
+.sampling-viewport{position:relative}
+.sampling-viewport canvas{touch-action:none}
+.zoom-box{position:absolute;pointer-events:none;z-index:1;border:1px dashed #265e98;background:#78a4d633}
+.zoom-box[hidden]{display:none}
 .tripled canvas{height:clamp(190px,22vw,315px)}
 .transport{display:flex;align-items:center;gap:19px;padding:13px 16px 10px}
 .transport-buttons,.view-controls{display:flex;align-items:center;gap:6px}
 .transport button{border:1px solid var(--line);border-radius:6px;background:#fffefa;font-size:12px;font-weight:700;padding:6px 9px}
 .transport button.play{background:var(--green);border-color:var(--green);color:white;min-width:68px}
 .transport button:not(.play):hover{background:var(--soft)}
+#fit-sampling-view{white-space:nowrap}
 .view-controls{gap:9px;white-space:nowrap}
 .view-controls label,.residual-tools label{font-size:11px;color:var(--muted);display:flex;align-items:center;gap:3px}
 .scrub{min-width:0;flex:1}

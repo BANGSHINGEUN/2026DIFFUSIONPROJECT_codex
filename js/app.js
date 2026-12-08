@@ -36,10 +36,11 @@ const state = {
   target: 'A', w: 8, step: 68, playing: false,
   overlays: new Set(['cfg']),
   sample: {id: null, panel: 1, point: null}, fpPoint: [0, 0], residual: 'normalized',
-  trails: true, autoZoom: true, magnification: 1,
+  trails: true, autoZoom: true, magnification: 1, region: null,
 };
 
 const canvases = [$('baseline'), $('guided')];
+const zoomBoxes = all('.zoom-box');
 const strengthSliders = all('[data-strength]');
 const samplePlots = [];
 const fpPlots = [];
@@ -54,6 +55,7 @@ let samplingDensities;
 let compareRequested = false;
 const scoreCache = new Map();
 let resizeRequest, playbackRequest, sampleBounds;
+let regionDrag;
 
 function tag(w = state.w) {
   return state.target + '-' + w;
@@ -140,6 +142,7 @@ async function loadSelection() {
   const ready = {chosen, target, w};
   updateControls();
   scoreCache.clear();
+  clearRegionDrag();
   activePlotFrame = -1;
   selection = ready;
   diversity?.update(target, w);
@@ -233,7 +236,7 @@ function renderSampling() {
   const trajectories = selection.trajectories;
   const frame = closest(manifest.displayFrames, state.step);
   const sigma = manifest.noise[manifest.displayFrames[frame]];
-  const baseView = state.autoZoom ? sampleBounds.auto[frame] : sampleBounds.full;
+  const baseView = state.region ?? (state.autoZoom ? sampleBounds.auto[frame] : sampleBounds.full);
   const view = {center: baseView.center, bound: baseView.bound / state.magnification};
   const frameMeta = manifest.samplingContours.frames[frame];
   let shapes = trees;
@@ -430,6 +433,90 @@ function setMagnification(value) {
   scoreCache.clear();
 }
 
+function fitSamplingView() {
+  clearRegionDrag();
+  state.region = null;
+  setMagnification(1);
+}
+
+function clearRegionDrag() {
+  regionDrag = null;
+  for (const box of zoomBoxes) box.hidden = true;
+}
+
+function canvasPointer(canvas, event) {
+  const rect = canvas.getBoundingClientRect();
+  return [event.clientX - rect.left, event.clientY - rect.top];
+}
+
+function boxEndpoint(plot, [x, y]) {
+  return [Math.max(plot.left, Math.min(plot.right, x)), Math.max(plot.top, Math.min(plot.bottom, y))];
+}
+
+function pickSample(panel, plot, [x, y]) {
+  const frame = closest(manifest.displayFrames, state.step);
+  let minimum = 8, id = null;
+  for (let i = 0; i < manifest.particles; i++) {
+    const location = positions(selection.trajectories[panel], frame, i);
+    const distance = Math.hypot(plot.x(location[0]) - x, plot.y(location[1]) - y);
+    if (distance < minimum) {
+      minimum = distance;
+      id = i;
+    }
+  }
+  state.sample = {id, panel, point: plot.point(x, y)};
+  $('particle-inspector').open = true;
+}
+
+function connectSamplingPointer(canvas, panel) {
+  canvas.addEventListener('pointerdown', event => {
+    const plot = samplePlots[panel];
+    if (!event.isPrimary || event.button !== 0 || regionDrag || !pointOn(plot, event) || !selection?.trajectories) return;
+    if (state.playing) setPlaying(false);
+    canvas.setPointerCapture(event.pointerId);
+    canvas.focus({preventScroll: true});
+    regionDrag = {pointerId: event.pointerId, plot, start: canvasPointer(canvas, event)};
+  });
+  canvas.addEventListener('pointermove', event => {
+    if (regionDrag?.pointerId !== event.pointerId) return;
+    const {plot, start} = regionDrag;
+    const end = boxEndpoint(plot, canvasPointer(canvas, event));
+    const [x0, y0] = plot.point(...start);
+    const [x1, y1] = plot.point(...end);
+    samplePlots.forEach((other, i) => {
+      const box = zoomBoxes[i];
+      box.hidden = Math.max(Math.abs(end[0] - start[0]), Math.abs(end[1] - start[1])) < 12;
+      box.style.left = `${Math.min(other.x(x0), other.x(x1))}px`;
+      box.style.top = `${Math.min(other.y(y0), other.y(y1))}px`;
+      box.style.width = `${Math.abs(other.x(x1) - other.x(x0))}px`;
+      box.style.height = `${Math.abs(other.y(y1) - other.y(y0))}px`;
+    });
+  });
+  canvas.addEventListener('pointerup', event => {
+    if (regionDrag?.pointerId !== event.pointerId) return;
+    const {plot, start} = regionDrag;
+    const end = boxEndpoint(plot, canvasPointer(canvas, event));
+    clearRegionDrag();
+    const size = Math.max(Math.abs(end[0] - start[0]), Math.abs(end[1] - start[1]));
+    if (size < 12) {
+      pickSample(panel, plot, end);
+    } else {
+      const [x0, y0] = plot.point(...start);
+      const [x1, y1] = plot.point(...end);
+      const baseBound = plot.bound * state.magnification;
+      const zoom = Math.floor(4 * baseBound / (size / (2 * plot.unit))) / 4;
+      state.region = {center: [(x0 + x1) / 2, (y0 + y1) / 2], bound: baseBound};
+      setMagnification(Math.max(1, Math.min(Number($('sampling-zoom').max), zoom)));
+    }
+    renderSampling();
+  });
+  for (const name of ['pointercancel', 'lostpointercapture']) {
+    canvas.addEventListener(name, event => {
+      if (regionDrag?.pointerId === event.pointerId) clearRegionDrag();
+    });
+  }
+}
+
 function connect() {
   for (const slider of strengthSliders) {
     const presets = manifest.presets;
@@ -475,14 +562,23 @@ function connect() {
   $('play').addEventListener('click', () => { if (selection?.trajectories) setPlaying(!state.playing); });
   $('reset').addEventListener('click', () => {
     setPlaying(false);
-    setMagnification(1);
+    fitSamplingView();
     setStep(0);
+  });
+  $('fit-sampling-view').addEventListener('click', () => {
+    fitSamplingView();
+    renderSampling();
   });
   $('final').addEventListener('click', () => { setPlaying(false); setStep(manifest.noise.length - 1); });
   $('trails').addEventListener('change', event => { state.trails = event.target.checked; renderSampling(); });
-  $('zoom').addEventListener('change', event => { state.autoZoom = event.target.checked; renderSampling(); });
+  $('zoom').addEventListener('change', event => {
+    state.autoZoom = event.target.checked;
+    fitSamplingView();
+    renderSampling();
+  });
   $('sampling-zoom').addEventListener('input', event => {
     if (state.playing) setPlaying(false);
+    clearRegionDrag();
     setMagnification(event.target.valueAsNumber);
     renderSampling();
   });
@@ -493,24 +589,7 @@ function connect() {
     renderComparison(true);
   });
   canvases.forEach((canvas, panel) => {
-    canvas.addEventListener('click', event => {
-      const plot = samplePlots[panel];
-      const point = pointOn(plot, event);
-      if (!point || !selection?.trajectories) return;
-      const frame = closest(manifest.displayFrames, state.step);
-      let minimum = 8, id = null;
-      for (let i = 0; i < manifest.particles; i++) {
-        const location = positions(selection.trajectories[panel], frame, i);
-        const distance = Math.hypot(plot.x(location[0]) - event.offsetX, plot.y(location[1]) - event.offsetY);
-        if (distance < minimum) {
-          minimum = distance;
-          id = i;
-        }
-      }
-      state.sample = {id, panel, point};
-      $('particle-inspector').open = true;
-      renderSampling();
-    });
+    connectSamplingPointer(canvas, panel);
     canvas.addEventListener('keydown', event => {
       if (!['ArrowLeft', 'ArrowRight'].includes(event.key) || !selection?.trajectories) return;
       event.preventDefault();
@@ -539,6 +618,7 @@ function connect() {
     });
   });
   const resize = new ResizeObserver(() => {
+    clearRegionDrag();
     cancelAnimationFrame(resizeRequest);
     resizeRequest = requestAnimationFrame(() => {
       renderHero();
