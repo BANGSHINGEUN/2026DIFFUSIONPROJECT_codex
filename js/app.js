@@ -1,6 +1,6 @@
 import {makeScoreQuery} from './math.js';
 import {makeDiversity} from './diversity.js';
-import {arrow, chart, cleanContours, clip, colorbar, drawFieldGrid, drawGaussianPrior, drawTrees, fieldColors, fieldGrid,
+import {arrow, chart, cleanContours, clip, colorbar, connectScoreTips, drawFieldGrid, drawGaussianPrior, drawTrees, fieldColors, fieldGrid,
   grid, gridTicks, heatmap, marker, number, samplingViews, surface} from './plots.js';
 
 const $ = id => document.getElementById(id);
@@ -253,6 +253,11 @@ function tracePath(plot, values, frame, particle) {
   }
 }
 
+function drawSamplingScores(plot, point, fields, names, scale, highlight = false) {
+  if (names.length === scoreFields.length) connectScoreTips(plot, point, fields, scale, highlight);
+  for (const name of names) arrow(plot, point, fields[name], fieldColors[name], scale, highlight);
+}
+
 function renderSampling() {
   if (!selection?.trajectories) return;
   const {trajectories, shapes, contourMeta, spread} = selection;
@@ -298,7 +303,7 @@ function renderSampling() {
       if (highlight && point[0] === location[0] && point[1] === location[1]) {
         selectedFields = fields;
       } else {
-        for (const field of panelFields[panel]) arrow(plot, point, fields[field], fieldColors[field], scale);
+        drawSamplingScores(plot, point, fields, panelFields[panel], scale);
       }
     }
     if (chosen.id !== null && state.trails && frame > 0) {
@@ -312,7 +317,7 @@ function renderSampling() {
     marker(plot, location);
     if (highlight) {
       const fields = selectedFields ?? query(location, effectiveSigma, state.target, state.w);
-      for (const field of panelFields[panel]) arrow(plot, location, fields[field], fieldColors[field], scale, true);
+      drawSamplingScores(plot, location, fields, panelFields[panel], scale, true);
     }
     ctx.restore();
   });
@@ -596,9 +601,7 @@ function connect() {
     const key = button.dataset.overlay;
     if (state.overlays.has(key)) state.overlays.delete(key);
     else state.overlays.add(key);
-    const active = String(state.overlays.has(key));
-    button.setAttribute('aria-pressed', active);
-    document.querySelector(`[data-score=${key}]`).dataset.active = active;
+    button.setAttribute('aria-pressed', String(state.overlays.has(key)));
     renderSampling();
   });
   $('play').addEventListener('click', () => { if (state.playing || selection?.trajectories) setPlaying(!state.playing); });

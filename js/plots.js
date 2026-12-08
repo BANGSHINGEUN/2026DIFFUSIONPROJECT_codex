@@ -182,13 +182,39 @@ export function drawTrees(plot, contours, meta, target, hero = false) {
   ctx.restore();
 }
 
+function scoreTip([x, y], [vx, vy], scale) {
+  return [x + vx * scale, y - vy * scale];
+}
+
+export function connectScoreTips(plot, point, {unconditional, conditional, cfg}, scale, highlight) {
+  const {ctx, x, y} = plot;
+  const origin = [x(point[0]), y(point[1])];
+  const [u, c, guided] = [unconditional, conditional, cfg].map(score => scoreTip(origin, score, scale));
+  const segments = [[u, c]];
+  // At w = 0, the second segment would overlap the first in reverse.
+  if (guided[0] !== u[0] || guided[1] !== u[1]) segments.push([c, guided]);
+  ctx.beginPath();
+  for (const [from, to] of segments) {
+    if (Math.hypot(to[0] - from[0], to[1] - from[1]) < 1.5) continue;
+    ctx.moveTo(...from);
+    ctx.lineTo(...to);
+  }
+  ctx.save();
+  ctx.lineCap = 'butt';
+  ctx.setLineDash(highlight ? [4, 2] : [2.5, 2]);
+  ctx.lineWidth = highlight ? 1.6 : 1.1;
+  ctx.strokeStyle = highlight ? '#305f94' : '#305f94a6';
+  ctx.stroke();
+  ctx.restore();
+}
+
 export function arrow(plot, point, v, color, scale, highlight = false) {
   const {ctx, x, y} = plot;
   const ax = x(point[0]), ay = y(point[1]);
-  const dx = v[0] * scale, dy = -v[1] * scale;
+  const [bx, by] = scoreTip([ax, ay], v, scale);
+  const dx = bx - ax, dy = by - ay;
   const length = Math.hypot(dx, dy);
   if (length < 1) return;
-  const bx = ax + dx, by = ay + dy;
   const angle = Math.atan2(dy, dx), head = Math.min(5, length * 0.4);
   ctx.beginPath();
   ctx.moveTo(ax, ay);
