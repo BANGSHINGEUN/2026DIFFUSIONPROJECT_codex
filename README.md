@@ -17,7 +17,7 @@ For GitHub Pages, commit the project files, including `data/`, `vendor/` and `.n
 ## Explore in five minutes
 
 1. **Diversity.** Compare `w = 1` and `w = 8`. Select a branch to see where its reference particles landed with stronger guidance. **Trace a redirected particle** highlights the same initial draw in both sampling panels. The strength chart shows the broader spread at moderate guidance and the subsequent concentration.
-2. **Sampling.** Reset to see the shared unit Gaussian with a 1σ circle and a centered viewport from −1.5 to +1.5 on each axis. Use **Noise level σ** or the **Blurred** and **Sharp** presets to jump to a saved sampling step and compare the noisy class density contours. Click or keyboard-select a particle to display its path in both panels. Select a point in the right panel to see the vector addition that builds guidance from the unconditional and conditional scores and then applies it to produce CFG. Drag a box on either plot to zoom both panels to the same coordinates while sampling progresses. The Zoom slider adjusts magnification around the selected region. **Fit view** restores the overview at the current noise level. Both panels share a vector grid that becomes denser with magnification. The left panel shows the conditional score, and the right panel provides toggles for the CFG score and its component fields.
+2. **Sampling.** Reset to see the shared unit Gaussian with a 1σ circle and a centered viewport from −1.5 to +1.5 on each axis. **Sampling time** moves through the trajectories. **Target noise** changes the branch width at the endpoint while keeping the current time. The orange contours show that fixed endpoint density. Click or keyboard-select a particle to display its path in both panels. Click a point in the right panel or use **Example point** to see the four related score arrows on the grid. Turn on **Guidance** to see the tip-to-tip offset at each grid anchor. Drag a box on either plot to zoom both panels to the same coordinates. The Zoom slider adjusts magnification around the selected region, and **Fit view** restores the overview.
 3. **Distributions.** At `w = 1`, compare JS divergence with the independent direct-GMM control range. Switch to `w = 4` and scrub from high noise to clean. The signed map shows where the actual sampling marginal over- or under-represents the implied tilt.
 4. **Consistency.** Compare `w = 0`, `w = 1` and `w = 4`. Click either heatmap to read the exact score-derived value at that point. Switch between the normalized lecture residual and the density-weighted residual. The chart reports the tilted expectation of the absolute residual.
 
@@ -26,6 +26,8 @@ The guidance sliders select any integer from 0 to 8 and synchronize across the e
 ## Mathematics
 
 With variance-time t = σ², component covariance is Σᵢ + tI. The conditional score averages the component gradients with Gaussian-mixture responsibilities. The unconditional density is the balanced mixture of classes A and B. The class-posterior gradient is G = sᶜ − sᵤ. CFG uses sᵤ + wG, the exact score of the normalized tilt p(x|c)^w p(x)^(1−w). In noise-standard-deviation time the reverse integration uses dx/dσ = −σ sCFG.
+
+In Sampling, the target-noise preset σ<sub>target</sub> adds variance σ<sub>target</sub>² to both class mixtures. At time t, each score is evaluated using covariance Σᵢ + (σ<sub>target</sub>² + t)I. The endpoint retains the selected target smoothing as t reaches zero. The diversity and density experiments use σ<sub>target</sub> = 0. A branch trace switches the sampler to that preset so the selected path matches the reported statistics.
 
 The sampler comparison uses identical draws from N(0, I) at σ = 1 on both sides. Each coordinate of the Gaussian prior has variance 1. The `w = 1` flow uses the exact conditional score, and recovery of the true class distribution requires a matching noisy class initialization in the continuous-time limit. The distribution experiment below uses matching initialization to study that distinction.
 
@@ -88,10 +90,13 @@ python3 -m venv .venv
 . .venv/bin/activate
 python -m pip install -r requirements.txt
 python python/precompute.py --threads 4
+python python/target_noise.py --threads 4
 python python/validate.py --threads 4
 ```
 
 For a small fixture pass e.g. `--depth 2 --steps 32 --samples 1000 --particles 256 --output .cache/fixture` to precompute. The full validation targets the shipped experiment. Each precompute writes the data profile, seeds, noise schedule, grid orientation and tolerances in `data/manifest.json`. Run `python python/diversity.py` to rebuild just the branch measurements from the saved sampling paths. Solver intermediates in `.cache/` let a repeated run reuse the expensive trajectories. Remove the relevant cache directory when modifying the model or solver. The published arrays are little-endian Float32 and store numerical states or grid values. Quadrature and metric calculations use Float64.
+
+Run `python python/target_noise.py` after regenerating the main assets to rebuild the fixed target-noise profiles. Pass `--data PATH` to generate profiles for an alternate data directory.
 
 The browser tests also exercise relative project paths using a static server. Install Playwright into the same virtual environment and use a Chromium executable or install Playwright's bundled Chromium.
 
@@ -115,6 +120,6 @@ The shipped profile uses 1,200 display particles and 10,000 matched particles pe
 
 The direct check uses the region with density above 10⁻⁵ of its peak and an error budget of 10⁻⁵ plus 0.5% of the instantaneous mean absolute residual. The status identifies a nonzero residual when this mean exceeds both 10⁻⁵ and five times the measured weighted direct error. The independent direct check incorporates finite-domain quadrature error, which is largest near the clean endpoint. Exact w = 0 and 1 are theoretical controls.
 
-On four CPU threads (AMD EPYC 7763, Linux), generating the unit-variance profile took **692 s** and **744 MiB** peak RSS. The eighteen solver runs accounted for about **410 s**, including time shared with verification. The dataset occupies about **59.7 MiB**. The default sampler fetches **4.5 MiB** first, then loads about **3.6 MiB** for the default comparison near the viewport.
+On four CPU threads (AMD EPYC 7763, Linux), generating the original unit-variance profile took **692 s** and **744 MiB** peak RSS. The eighteen solver runs accounted for about **410 s**, including time shared with verification. The dataset including the target-noise presets occupies about **80 MiB**. The default sampler fetches **1.9 MiB** first, then loads about **3.6 MiB** for the default comparison near the viewport.
 
 See [NOTICE.md](NOTICE.md) for data provenance and licenses. The mathematical background follows [Ho & Salimans](https://arxiv.org/abs/2207.12598), the [Autoguidance paper](https://arxiv.org/abs/2406.02507) and the course's Lecture 6 (slides 14–17).

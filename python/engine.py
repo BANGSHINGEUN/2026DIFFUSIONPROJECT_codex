@@ -124,17 +124,18 @@ def schedule(steps, sigma_max=SIGMA_MAX, sigma_min=SIGMA_MIN, rho=RHO):
     return np.r_[np.linspace(sigma_max ** (1 / rho), sigma_min ** (1 / rho), steps)**rho, 0.0]
 
 
-def solve(gmm, initial, sigmas, target, w, save):
-    """Yield actual numerical states at the requested indices."""
+def solve(gmm, initial, sigmas, target, w, save, *, target_sigma=0):
+    """Integrate in diffusion sigma with optional fixed smoothing of the target."""
     points = initial
+    score_sigmas = np.hypot(sigmas, target_sigma) if target_sigma else sigmas
     if 0 in save:
         yield 0, points
     for index, (sigma, next_sigma) in enumerate(zip(sigmas, sigmas[1:]), 1):
         h = next_sigma - sigma
-        f = -sigma * gmm.cfg_score(points, sigma, target, w)
+        f = -sigma * gmm.cfg_score(points, score_sigmas[index - 1], target, w)
         prediction = points + h * f
         if next_sigma > 0:
-            correction = -next_sigma * gmm.cfg_score(prediction, next_sigma, target, w)
+            correction = -next_sigma * gmm.cfg_score(prediction, score_sigmas[index], target, w)
             points = points + 0.5 * h * (f + correction)
         else:
             points = prediction

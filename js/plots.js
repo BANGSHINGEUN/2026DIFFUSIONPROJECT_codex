@@ -186,71 +186,86 @@ export function arrow(plot, point, v, color, scale, cap) {
   const {ctx, x, y} = plot;
   const ax = x(point[0]), ay = y(point[1]);
   const length = Math.hypot(...v);
-  const pixels = Math.min(cap, scale * length);
-  if (pixels < 1.3) return;
-  const dx = v[0] * pixels / length, dy = -v[1] * pixels / length;
-  const bx = ax + dx, by = ay + dy;
-  const angle = Math.atan2(dy, dx), head = Math.min(5, pixels * 0.4);
+  const unit = Math.min(scale, cap / length);
+  strokeArrow(ctx, [ax, ay], [ax + v[0] * unit, ay - v[1] * unit], color);
+}
+
+function strokeArrow(ctx, [ax, ay], [bx, by], color, width = 1.35, dash = []) {
+  const dx = bx - ax, dy = by - ay;
+  const length = Math.hypot(dx, dy);
+  if (length < 1.3) return;
+  const angle = Math.atan2(dy, dx), head = Math.min(width > 2 ? 8 : 5, length * 0.4);
   ctx.strokeStyle = color;
-  ctx.lineWidth = 1.35;
+  ctx.lineWidth = width;
   ctx.beginPath();
   ctx.moveTo(ax, ay);
   ctx.lineTo(bx, by);
+  if (dash.length) {
+    ctx.setLineDash(dash);
+    ctx.stroke();
+    ctx.setLineDash([]);
+    ctx.beginPath();
+  }
   ctx.moveTo(bx - head * Math.cos(angle - 0.5), by - head * Math.sin(angle - 0.5));
   ctx.lineTo(bx, by);
   ctx.lineTo(bx - head * Math.cos(angle + 0.5), by - head * Math.sin(angle + 0.5));
   ctx.stroke();
 }
 
-export function drawScoreAddition(svg, {unconditional, conditional, cfg}, w) {
-  const origin = [0, 0];
-  const tips = [origin, unconditional, conditional, cfg];
-  const [minX, maxX] = d3.extent(tips, p => p[0]);
-  const [minY, maxY] = d3.extent(tips, p => p[1]);
-  const {width, height} = svg.viewBox.baseVal;
-  const scale = Math.min((width - 68) / Math.max(maxX - minX, 1e-8),
-    (height - 56) / Math.max(maxY - minY, 1e-8));
-  const x = value => width / 2 + (value - (minX + maxX) / 2) * scale;
-  const y = value => height / 2 - (value - (minY + maxY) / 2) * scale;
-
-  function place(selector, attributes) {
-    const element = svg.querySelector(selector);
-    for (const [key, value] of Object.entries(attributes)) element.setAttribute(key, value);
-    return element;
+export function drawScoreAddition(plot, point, {unconditional, conditional, cfg}, w, {scale, cap, visible}) {
+  const {ctx, x, y, left, right, top, bottom} = plot;
+  const origin = [x(point[0]), y(point[1])];
+  const highlight = !visible;
+  const shown = field => highlight || visible.has(field);
+  const vectors = shown('cfg') ? [unconditional, conditional, cfg] : [unconditional, conditional];
+  let unit = Math.min(scale, cap / Math.max(...vectors.map(v => Math.hypot(...v)), 1e-8));
+  if (highlight) {
+    // Fit the construction around the probe with one scale for all vectors.
+    for (const [dx, dy] of vectors) {
+      if (dx !== 0) unit = Math.min(unit, Math.max(25, dx > 0 ? right - origin[0] - 14 : origin[0] - left - 14) / Math.abs(dx));
+      if (dy !== 0) unit = Math.min(unit, Math.max(25, dy > 0 ? origin[1] - top - 14 : bottom - origin[1] - 14) / Math.abs(dy));
+    }
   }
-
-  place('#score-axis-x', {y1: y(0), y2: y(0)});
-  place('#score-axis-y', {x1: x(0), x2: x(0)});
-  place('#score-axis-x-label', {y: y(0) - 6});
-  place('#score-axis-y-label', {x: x(0) + 6});
-  place('#score-origin', {cx: x(0), cy: y(0)});
+  const end = ([dx, dy]) => [origin[0] + dx * unit, origin[1] - dy * unit];
+  const u = end(unconditional), c = end(conditional), guided = end(cfg);
   const segments = [
-    ['unconditional', origin, unconditional], ['conditional', origin, conditional], ['cfg', origin, cfg, w <= 1],
-    ['guidance', unconditional, conditional], ['extra', conditional, cfg, w <= 1],
-  ];
-  for (const [name, from, to, coincident] of segments) {
-    const x1 = x(from[0]), y1 = y(from[1]), x2 = x(to[0]), y2 = y(to[1]);
-    const line = place(`[data-vector=${name}]`, {x1, y1, x2, y2});
-    line.classList.toggle('score-vector-hidden', coincident || Math.hypot(x2 - x1, y2 - y1) < 3);
+    ['guidance', u, c, 'G', highlight ? [5, 3] : [2, 2]],
+    ['guidance', c, guided, `${w - 1}G`, highlight ? [2, 4] : [1, 2], !shown('cfg') || w <= 1],
+    ['unconditional', origin, u, w === 0 ? 'sᵤ = CFG' : 'sᵤ'],
+    ['conditional', origin, c, w === 1 ? 's꜀ = CFG' : 's꜀'],
+    ['cfg', origin, guided, 'CFG', [], w === 0 && shown('unconditional') || w === 1 && shown('conditional')],
+  ].filter(([field, , , , , hide]) => !hide && shown(field));
+  if (highlight) {
+    for (const [, from, to] of segments) strokeArrow(ctx, from, to, '#fffefa', 5.5);
   }
+  for (const [field, from, to, , dash] of segments) {
+    strokeArrow(ctx, from, to, fieldColors[field], highlight ? 2.5 : 1.25, dash);
+  }
+  if (!highlight) return;
 
-  const dx = x(conditional[0]) - x(unconditional[0]);
-  const dy = y(conditional[1]) - y(unconditional[1]);
-  const guidanceLength = Math.hypot(dx, dy);
-  function annotate(selector, from, to) {
-    const offset = 12 / Math.max(guidanceLength, 1);
-    return place(selector, {
-      x: (x(from[0]) + x(to[0])) / 2 - dy * offset,
-      y: (y(from[1]) + y(to[1])) / 2 + dx * offset,
-    });
+  ctx.font = '700 12px "DM Sans", sans-serif';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  const overlap = Math.hypot(c[0] - u[0], c[1] - u[1]) < 5
+    && Math.hypot(guided[0] - c[0], guided[1] - c[1]) < 5;
+  const labels = overlap ? [['cfg', origin, guided, 'Scores overlap']] : segments;
+  for (const [field, from, to, label] of labels) {
+    const dx = to[0] - from[0], dy = to[1] - from[1];
+    const length = Math.hypot(dx, dy);
+    if (length < 6) continue;
+    const guide = field === 'guidance';
+    const x = guide ? (from[0] + to[0]) / 2 - 11 * dy / length : to[0] + 12 * dx / length;
+    const y = guide ? (from[1] + to[1]) / 2 + 11 * dx / length : to[1] + 12 * dy / length;
+    const padding = 3 + ctx.measureText(label).width / 2;
+    ctx.strokeStyle = '#fffefa';
+    ctx.lineWidth = 3;
+    ctx.lineJoin = 'round';
+    ctx.fillStyle = fieldColors[field];
+    const px = Math.max(left + padding, Math.min(right - padding, x));
+    const py = Math.max(top + 8, Math.min(bottom - 8, y));
+    ctx.strokeText(label, px, py);
+    ctx.fillText(label, px, py);
   }
-  const showExtra = (w - 1) * guidanceLength >= 15;
-  annotate('#score-guidance-label', unconditional, conditional).classList.toggle('score-vector-hidden', guidanceLength < 15);
-  const extraLabel = annotate('#score-extra-label', conditional, cfg);
-  extraLabel.textContent = `${w - 1}G`;
-  extraLabel.classList.toggle('score-vector-hidden', !showExtra);
-  place('#score-cfg-label', {x: x(cfg[0]), y: y(cfg[1]) - 10}).classList.toggle('score-vector-hidden', !showExtra);
-  return guidanceLength;
 }
 
 const cream = [250, 248, 238], negative = [48, 110, 166], positive = [180, 68, 49];

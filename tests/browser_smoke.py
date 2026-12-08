@@ -104,24 +104,11 @@ def run(url, executable):
         before = text("#particle-description")
         page.locator("#baseline").focus()
         page.keyboard.press("ArrowRight")
-        expect(page.locator("#score-inspector-label")).to_have_text("Conditional score")
-        expect(page.locator("#score-figure")).to_be_hidden()
-        expect(page.locator("#vectors tr")).to_have_count(1)
-        expect(page.locator("#vectors")).to_contain_text("Conditional")
-        assert "sCFG" not in text("#particle-description")
-        page.keyboard.press("ArrowLeft")
-        page.locator("#guided").focus()
-        page.keyboard.press("ArrowRight")
+        expect(page.locator("#particle-description")).to_contain_text("Conditional flow")
         expect(page.locator("#particle-heading")).to_have_text("Particle 4")
-        expect(page.locator("#score-inspector-label")).to_have_text("Score decomposition")
-        expect(page.locator("#vectors tr")).to_have_count(4)
-        expect(page.locator("#score-figure")).to_be_visible()
-        expect(page.locator("#score-overlap")).to_have_text("CFG coincides with Conditional at w = 1.")
-        expect(page.locator('[data-vector="extra"]')).to_be_hidden()
         assert text("#particle-description") != before
         choose(sampling, "Final")
-        assert "σ = 0" in text("#sampling-noise")
-        assert "zero velocity" in text("#particle-description")
+        assert "t = 0" in text("#sampling-noise")
         matching_panels = page.evaluate("""() => {
           const a = document.querySelector('#baseline'), b = document.querySelector('#guided');
           return a.toDataURL() === b.toDataURL();
@@ -130,13 +117,14 @@ def run(url, executable):
         page.evaluate("""() => {
           const canvas = document.querySelector('#guided');
           const ctx = canvas.getContext('2d');
-          const {beginPath, moveTo, stroke} = ctx;
-          let start;
+          const {beginPath, moveTo, lineTo, stroke} = ctx;
+          let start, end;
           window.plotStrokes = [];
-          ctx.beginPath = function() { start = null; return beginPath.call(this); };
+          ctx.beginPath = function() { start = end = null; return beginPath.call(this); };
           ctx.moveTo = function(x, y) { start ??= [x, y]; return moveTo.call(this, x, y); };
+          ctx.lineTo = function(x, y) { end ??= [x, y]; return lineTo.call(this, x, y); };
           ctx.stroke = function(...args) {
-            window.plotStrokes.push({ color: this.strokeStyle, start });
+            window.plotStrokes.push({color: this.strokeStyle, width: this.lineWidth, dash: this.getLineDash(), start, end});
             return stroke.apply(this, args);
           };
         }""")
@@ -148,12 +136,12 @@ def run(url, executable):
         expect(page.locator("#condition")).to_contain_text("R ≡ 0")
         expect(page.locator("#fp-value")).to_have_text("0")
         choose(sampling, "Reset")
-        assert "σ = 1" in text("#sampling-noise")
+        assert "t = 1" in text("#sampling-noise")
         assert "step 0/" in text("#sampling-noise")
         expect(page.locator("#sampling-density-guide")).to_contain_text("1σ circle has radius 1")
         def field_anchors():
             return page.evaluate("""window.plotStrokes.splice(0)
-              .filter(entry => entry.color === '#299765').map(entry => entry.start)""")
+              .filter(entry => entry.color === '#299765' && entry.width < 2).map(entry => entry.start)""")
 
         anchors = field_anchors()
         assert len(anchors) >= 81
@@ -183,7 +171,6 @@ def run(url, executable):
         strength(consistency, 0)
         ready()
         expect(page.locator("#guided-title")).to_have_text("Unconditional flow")
-        expect(page.locator("#score-overlap")).to_have_text("CFG coincides with Unconditional at w = 0.")
         expect(page.locator("#condition")).to_contain_text("R ≡ 0")
         for section in sections:
             expect(section.get_by_role("button", name="Class B")).to_have_attribute("aria-pressed", "true")
@@ -242,9 +229,13 @@ def run(url, executable):
         expect(diversity.locator("#diversity-probability")).to_have_text("69.2% → 98.8%")
         expect(diversity.locator("#branch-report")).to_contain_text("458 of the 458")
         expect(diversity.locator("#branch-map")).to_have_attribute("aria-label", "Trunk highlighted on the Class A tree")
+        choose(sampling, "0.02")
+        ready()
         choose(diversity, "Trace a redirected particle")
+        ready()
+        expect(sampling.get_by_role("button", name="0", exact=True)).to_have_attribute("aria-pressed", "true")
         expect(page.locator("#particle-heading")).to_have_text("Particle 1088")
-        expect(page.locator("#sampling-noise")).to_contain_text("σ = 0")
+        expect(page.locator("#sampling-noise")).to_contain_text("t = 0")
         choose(diversity, "Left → right")
         expect(diversity.locator("#branch-map")).to_have_attribute("aria-label", "Left → right highlighted on the Class A tree")
         strength(diversity, 3)
@@ -284,24 +275,35 @@ def run(url, executable):
 
         strength(sampling, 4)
         ready()
-        choose(sampling, "Blurred")
-        noise = sampling.get_by_role("slider", name="Noise level σ")
-        expect(noise).to_have_attribute("aria-valuetext", re.compile(r"^Noise sigma 0\.20"))
-        expect(sampling.get_by_role("button", name="Blurred")).to_have_attribute("aria-pressed", "true")
-        blurred = guided.evaluate("canvas => canvas.toDataURL()")
-        choose(sampling, "Sharp")
-        expect(noise).to_have_attribute("aria-valuetext", re.compile(r"^Noise sigma 0\.020"))
-        expect(sampling.get_by_role("button", name="Blurred")).to_have_attribute("aria-pressed", "false")
-        expect(sampling.get_by_role("button", name="Sharp")).to_have_attribute("aria-pressed", "true")
-        assert guided.evaluate("canvas => canvas.toDataURL()") != blurred
-        expect(page.locator("#particle-description")).to_contain_text("σ = 0.0205")
+        choose(sampling, "Final")
+        noise = sampling.get_by_role("slider", name="Sampling time")
+        final_frame = noise.input_value()
+        original = guided.evaluate("canvas => canvas.toDataURL()")
+        js_value = text("#js-value")
+        choose(sampling, "0.2")
+        ready()
+        expect(noise).to_have_value(final_frame)
+        expect(sampling.get_by_role("button", name="0.2", exact=True)).to_have_attribute("aria-pressed", "true")
+        assert text("#js-value") == js_value
+        assert guided.evaluate("canvas => canvas.toDataURL()") != original
+        noise.fill("28")
+        expect(noise).to_have_attribute("aria-valuetext", re.compile(r"^Time 0\.0149"))
+        expect(sampling.get_by_role("button", name="0.2", exact=True)).to_have_attribute("aria-pressed", "true")
+        choose(sampling, "0.02")
+        ready()
+        expect(noise).to_have_value("28")
+        expect(sampling.get_by_role("button", name="0.02", exact=True)).to_have_attribute("aria-pressed", "true")
+        page.evaluate("window.plotStrokes.length = 0")
         choose(sampling, "Example point")
-        expect(noise).to_have_attribute("aria-valuetext", re.compile(r"^Noise sigma 0\.20"))
+        expect(noise).to_have_value("28")
         expect(page.locator("#particle-heading")).to_have_text("Free probe")
-        expect(page.locator("#score-gain")).to_have_text("3")
-        diagram = page.locator("#score-diagram").evaluate("""svg => Object.fromEntries(
-          [...svg.querySelectorAll('[data-vector]')].map(line => [line.dataset.vector,
-            ['x1', 'y1', 'x2', 'y2'].map(key => Number(line.getAttribute(key)))]))""")
+        diagram = page.evaluate("""() => {
+          const strokes = window.plotStrokes.filter(({width}) => width === 2.5);
+          const endpoints = stroke => [...stroke.start, ...stroke.end];
+          const [guidance, extra] = strokes.filter(({dash}) => dash.length).map(endpoints);
+          const get = color => endpoints(strokes.find(stroke => stroke.color === color));
+          return {guidance, extra, unconditional: get('#cb6255'), conditional: get('#299765'), cfg: get('#9865c4')};
+        }""")
         for field, next_segment in [("unconditional", "guidance"), ("conditional", "extra")]:
             np.testing.assert_allclose(diagram[field][2:], diagram[next_segment][:2])
         np.testing.assert_allclose(diagram["guidance"][2:], diagram["conditional"][2:])
@@ -309,6 +311,12 @@ def run(url, executable):
         g, extra = np.array(diagram["guidance"]), np.array(diagram["extra"])
         assert np.linalg.norm(g[2:] - g[:2]) > 3
         np.testing.assert_allclose(extra[2:] - extra[:2], 3 * (g[2:] - g[:2]), atol=1e-9)
+        choose(sampling, "Play sampling animation")
+        choose(sampling, "0.2")
+        ready()
+        expect(sampling.get_by_role("button", name="Pause sampling animation")).to_be_visible()
+        page.wait_for_function("Number(document.getElementById('sampling-frame').value) > 28")
+        choose(sampling, "Pause sampling animation")
 
         page.set_viewport_size({"width": 390, "height": 844})
         page.reload(wait_until="networkidle")

@@ -64,24 +64,16 @@
               <div class="range-ends"><span>0</span><span>8</span></div>
             </div>
             <div class="control-field class-control"><span>Target class</span><div class="segments" data-control="class" aria-label="Sampling target class"></div></div>
-            <div class="control-field overlays"><span>Right-panel score fields</span>
-              <div class="overlay-group" role="group" aria-label="Right-panel score fields">
+            <div class="control-field" id="target-noise-control" hidden><span id="target-noise-label">Target noise σ<sub>target</sub></span>
+              <div class="segments" id="target-noise" role="group" aria-labelledby="target-noise-label"></div>
+            </div>
+            <div class="control-field overlays"><span>Right-panel grid fields</span>
+              <div class="overlay-group" role="group" aria-label="Right-panel grid fields">
                 <button type="button" data-overlay="conditional" aria-pressed="false"><i></i>Conditional</button>
                 <button type="button" data-overlay="unconditional" aria-pressed="false"><i></i>Unconditional</button>
                 <button type="button" data-overlay="guidance" aria-pressed="false"><i></i>Guidance</button>
                 <button type="button" data-overlay="cfg" aria-pressed="true"><i></i>CFG</button>
               </div>
-            </div>
-          </div>
-          <div class="sampling-noise-control">
-            <div class="scrub">
-              <div><label for="sampling-frame">Noise level σ</label><output id="sampling-noise" for="sampling-frame"></output></div>
-              <input id="sampling-frame" type="range" min="0" max="64" value="32" aria-controls="baseline guided" aria-describedby="sampling-noise-range">
-              <div class="range-ends" id="sampling-noise-range"><span>High noise · broader contours</span><span>Clean · finer branches</span></div>
-            </div>
-            <div class="noise-presets" role="group" aria-label="Noise presets">
-              <button type="button" data-sampling-sigma="0.2" aria-pressed="false">Blurred</button>
-              <button type="button" data-sampling-sigma="0.02" aria-pressed="false">Sharp</button>
             </div>
           </div>
           <p class="load-status" id="sampling-status" role="status">Loading sampling data…</p>
@@ -107,6 +99,11 @@
               <button type="button" id="reset">Reset</button>
               <button type="button" id="final">Final</button>
             </div>
+            <div class="scrub sampling-time">
+              <div><label for="sampling-frame">Sampling time</label><output id="sampling-noise" for="sampling-frame"></output></div>
+              <input id="sampling-frame" type="range" min="0" max="64" value="32" aria-controls="baseline guided">
+              <div class="range-ends"><span>Gaussian start</span><span>Target · t = 0</span></div>
+            </div>
             <div class="view-controls">
               <label><input type="checkbox" id="trails" checked> Selected trajectory</label>
               <label><input type="checkbox" id="zoom" checked> Auto zoom</label>
@@ -117,52 +114,12 @@
             </div>
             <button type="button" id="fit-sampling-view" aria-controls="baseline guided">Fit view</button>
           </div>
-          <div class="figure-note" id="sampling-plot-guide"><span id="sampling-density-guide">Orange outlines show the target class density at the current noise level.</span> Drag a box on either plot to zoom both views to that region. Click a particle to trace it. Use Fit view to zoom back out at the current noise level.</div>
-          <details class="inspector" id="particle-inspector" open>
-            <summary><strong id="score-inspector-label">Score decomposition</strong> <span id="particle-heading"></span></summary>
-            <div class="inspector-body">
-              <figure class="score-figure" id="score-figure" hidden>
-                <figcaption><span>Vector addition at the selected point</span><button type="button" id="score-example">Example point</button></figcaption>
-                <svg class="score-diagram" id="score-diagram" viewBox="0 0 432 200" role="img" aria-labelledby="score-diagram-title" aria-describedby="score-equations score-overlap">
-                  <title id="score-diagram-title">Score vectors drawn to the same scale</title>
-                  <defs>
-                    <marker id="score-head" viewBox="0 0 8 8" refX="7" refY="4" markerUnits="userSpaceOnUse" markerWidth="9" markerHeight="9" orient="auto">
-                      <path d="M0 0L8 4L0 8L2 4Z" fill="context-stroke"></path>
-                    </marker>
-                  </defs>
-                  <g class="score-axes" aria-hidden="true">
-                    <line id="score-axis-x" x1="12" x2="420"></line>
-                    <line id="score-axis-y" y1="12" y2="188"></line>
-                    <text id="score-axis-x-label" x="417" text-anchor="end">sₓ</text>
-                    <text id="score-axis-y-label" y="18">sᵧ</text>
-                  </g>
-                  <line data-vector="guidance" class="score-guidance"></line>
-                  <line data-vector="extra" class="score-guidance score-extra"></line>
-                  <line data-vector="unconditional" class="score-unconditional"></line>
-                  <line data-vector="conditional" class="score-conditional"></line>
-                  <line data-vector="cfg" class="score-cfg"></line>
-                  <g class="score-annotations" aria-hidden="true">
-                    <text id="score-guidance-label" class="score-guidance">G</text>
-                    <text id="score-extra-label" class="score-guidance"></text>
-                    <text id="score-cfg-label" class="score-cfg">CFG</text>
-                  </g>
-                  <circle id="score-origin" r="3"></circle>
-                </svg>
-                <div class="score-equations" id="score-equations">
-                  <p><span class="score-unconditional">Unconditional</span> + <span class="score-guidance">Guidance</span> = <span class="score-conditional">Conditional</span></p>
-                  <p><span class="score-conditional">Conditional</span> + <span class="score-guidance score-extra-term">(<span id="score-gain">7</span>) × Guidance</span> = <span class="score-cfg">CFG</span></p>
-                </div>
-                <p class="score-overlap" id="score-overlap"></p>
-              </figure>
-              <div class="score-details">
-                <p id="particle-description"></p>
-                <div class="table-scroll"><table>
-                  <thead><tr><th scope="col">Field</th><th scope="col">x</th><th scope="col">y</th><th scope="col">Magnitude</th></tr></thead>
-                  <tbody id="vectors"></tbody>
-                </table></div>
-              </div>
-            </div>
-          </details>
+          <div class="figure-note" id="sampling-plot-guide">
+            <span id="sampling-density-guide">Orange outlines show the fixed target class density at t = 0.</span>
+            Drag a box to zoom both panels. Click a point in the right grid to see how the scores add.
+            <button type="button" id="score-example" aria-controls="guided">Example point</button>
+            <p class="probe-readout"><strong id="particle-heading"></strong> <span id="particle-description"></span></p>
+          </div>
         </div>
 
         <div class="method" id="method">
