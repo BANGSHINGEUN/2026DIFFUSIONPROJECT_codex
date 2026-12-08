@@ -61,6 +61,10 @@ def run(url, executable):
           const panels = await Promise.all([load(1), load(4)]);
           const count = manifest.particles, last = manifest.displayFrames.length - 1;
           const views = samplingViews(panels, count, last + 1);
+          const {bound, center} = views.auto[0];
+          if (bound !== 3 || center.some(value => value !== 0)) {
+            throw new Error('Expected the Gaussian prior to start in a centered ±3 viewport');
+          }
           return [0, last].map(frame => {
             const spans = [0, 1].map(axis => {
               const xs = Array.from({length: count}, (_, i) => panels[0][2 * (frame * count + i) + axis]);
@@ -113,11 +117,13 @@ def run(url, executable):
         choose(sampling, "Reset")
         assert "σ = 1" in text("#sampling-noise")
         assert "step 0/" in text("#sampling-noise")
+        expect(page.locator("#sampling-density-guide")).to_contain_text("1σ circle has radius 1")
         sample_slider = page.locator("#sampling-frame")
         choose(sampling, "Play sampling animation")
         page.wait_for_function("Number(document.getElementById('sampling-frame').value) > 2")
         choose(sampling, "Pause sampling animation")
         assert int(sample_slider.input_value()) > 0
+        expect(page.locator("#sampling-density-guide")).to_contain_text("target class density")
         assert text("#particle-heading") == "Particle 2"
         choose(sampling, "Class B")
         ready()

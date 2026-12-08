@@ -33,9 +33,10 @@ export function surface(canvas, bound, {square = false, hero = false, center = [
   return {ctx, x, y, point, unit, width, height, left, right, top, bottom, bound, hero, center};
 }
 
-export function samplingViews(trajectories, count, frames) {
+export function samplingViews(trajectories, count, frames, priorStd = 1) {
   // Fit the central particle extents from both panels in a single square view.
   const axis = new Float32Array(count);
+  const priorBound = 3 * priorStd;
   let maximum = 0;
   const auto = Array.from({length: frames}, (_, frame) => {
     const ranges = [0, 1].map(dimension => {
@@ -50,12 +51,15 @@ export function samplingViews(trajectories, count, frames) {
       }
       return [low, high];
     });
+    // Begin with a centered three-standard-deviation viewport and ease into the fit.
+    const fit = Math.min(frame / 6, 1);
+    const bound = Math.max(...ranges.map(([low, high]) => high - low), 0.02) * 0.59;
     return {
-      center: ranges.map(([low, high]) => (low + high) / 2),
-      bound: Math.max(...ranges.map(([low, high]) => high - low), 0.02) * 0.59,
+      center: ranges.map(([low, high]) => fit * (low + high) / 2),
+      bound: (1 - fit) * priorBound + fit * bound,
     };
   });
-  return {auto, full: {center: [0, 0], bound: Math.max(0.02, maximum * 1.04)}};
+  return {auto, full: {center: [0, 0], bound: Math.max(priorBound, maximum * 1.04)}};
 }
 
 export function clip(plot) {
@@ -94,7 +98,7 @@ export function grid(plot, labels = true) {
   }
   if (labels) {
     ctx.fillText('x', right + 16, bottom + 9);
-    ctx.fillText('y', left - 4, top - 7);
+    ctx.fillText('y', left - 4, top - 13);
   }
 }
 
@@ -102,6 +106,31 @@ export function cleanContours(values, meta) {
   const cells = meta.side ** 2;
   return meta.levels.map((levels, index) => d3.contours().size([meta.side, meta.side])
     .thresholds(levels)(values.subarray(index * cells, (index + 1) * cells)));
+}
+
+export function drawGaussianPrior(plot, std) {
+  const {ctx, x, y, unit} = plot;
+  clip(plot);
+  for (const multiple of [2, 1]) {
+    const radius = multiple * std;
+    ctx.beginPath();
+    ctx.arc(x(0), y(0), radius * unit, 0, 2 * Math.PI);
+    ctx.lineWidth = multiple === 1 ? 1.4 : 1;
+    ctx.strokeStyle = multiple === 1 ? '#49755e' : '#769983';
+    ctx.setLineDash(multiple === 1 ? [] : [4, 3]);
+    if (multiple === 1) {
+      ctx.fillStyle = '#dbe9dc66';
+      ctx.fill();
+    }
+    ctx.stroke();
+    const label = radius / Math.SQRT2;
+    ctx.font = '700 11px "DM Sans", sans-serif';
+    ctx.textAlign = 'left';
+    ctx.textBaseline = 'bottom';
+    ctx.fillStyle = '#315d46';
+    ctx.fillText(`${multiple}σ`, x(label) + 4, y(label) - 3);
+  }
+  ctx.restore();
 }
 
 export function drawTrees(plot, contours, meta, target, hero = false) {

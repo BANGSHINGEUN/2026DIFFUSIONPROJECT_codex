@@ -1,6 +1,6 @@
 import {makeScoreQuery} from './math.js';
 import {makeDiversity} from './diversity.js';
-import {arrow, chart, cleanContours, clip, colorbar, drawTrees, fieldColors,
+import {arrow, chart, cleanContours, clip, colorbar, drawGaussianPrior, drawTrees, fieldColors,
   grid, heatmap, marker, number, samplingViews, surface} from './plots.js';
 
 const $ = id => document.getElementById(id);
@@ -87,6 +87,9 @@ function updateControls() {
   $('sampling-frame').setAttribute('aria-valuetext', 'Sampling step ' + manifest.displayFrames[i]);
   const saved = manifest.displayFrames[i];
   $('sampling-noise').value = `σ = ${number(manifest.noise[saved])} · step ${saved}/${manifest.solver.steps}`;
+  $('sampling-density-guide').textContent = i === 0
+    ? 'The dots start as a standard Gaussian. The solid 1σ circle has radius 1, and the dashed 2σ circle has radius 2.'
+    : 'Orange outlines show the target class density at the current noise level.';
   for (const name of ['distribution', 'consistency']) {
     $(name + '-frame').value = j;
     $(name + '-frame').setAttribute('aria-valuetext', 'Noise sigma ' + number(manifest.noise[manifest.comparisonFrames[j]]));
@@ -157,7 +160,8 @@ async function loadSelection() {
       const trajectories = [reference, guided];
       samplingDensities = densities;
       ready.trajectories = trajectories;
-      sampleBounds = samplingViews(trajectories, manifest.particles, manifest.displayFrames.length);
+      sampleBounds = samplingViews(trajectories, manifest.particles, manifest.displayFrames.length,
+        Math.sqrt(manifest.initialization.displayVariance));
       status('sampling', '', false);
       diversity?.setReady(true);
       renderSampling();
@@ -237,7 +241,7 @@ function renderSampling() {
   const view = state.autoZoom ? sampleBounds.auto[frame] : sampleBounds.full;
   const frameMeta = manifest.samplingContours.frames[frame];
   let shapes = trees;
-  if (frameMeta) {
+  if (frame > 0 && frameMeta) {
     if (!samplingShapes[frame]) {
       const {offset, side} = frameMeta;
       const cells = samplingDensities.subarray(offset, offset + 2 * side ** 2);
@@ -254,7 +258,8 @@ function renderSampling() {
     const plot = surface(canvas, view.bound, {square: true, center: view.center});
     samplePlots[panel] = plot;
     grid(plot);
-    drawTrees(plot, shapes, frameMeta ?? manifest.contours, state.target);
+    if (frame === 0) drawGaussianPrior(plot, Math.sqrt(manifest.initialization.displayVariance));
+    else drawTrees(plot, shapes, frameMeta ?? manifest.contours, state.target);
     const values = trajectories[panel];
     const {ctx, x, y} = plot;
     const chosen = state.sample;

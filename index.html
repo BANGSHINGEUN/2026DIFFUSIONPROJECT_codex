@@ -77,11 +77,11 @@
           <div class="sampler-plots paired">
             <figure class="plot-card">
               <figcaption><div><strong>Conditional flow</strong><small>Exact conditional score · Gaussian start</small></div><span class="value-tag">w = 1</span></figcaption>
-              <canvas id="baseline" tabindex="0" aria-label="Conditional score trajectories from the standard Gaussian. Use left and right arrows to select a particle."></canvas>
+              <canvas id="baseline" tabindex="0" aria-label="Conditional score trajectories from the standard Gaussian. Use left and right arrows to select a particle." aria-describedby="sampling-density-guide"></canvas>
             </figure>
             <figure class="plot-card">
               <figcaption><div><strong id="guided-title">CFG flow</strong><small id="guided-subtitle">Extrapolated score · shared start</small></div><span class="value-tag accent" id="guided-label">w = 8</span></figcaption>
-              <canvas id="guided" tabindex="0" aria-label="Selected score flow trajectories. Use left and right arrows to select a particle."></canvas>
+              <canvas id="guided" tabindex="0" aria-label="Selected score flow trajectories. Use left and right arrows to select a particle." aria-describedby="sampling-density-guide"></canvas>
             </figure>
           </div>
           <div class="transport">
@@ -92,14 +92,14 @@
             </div>
             <div class="scrub"><div><label for="sampling-frame">Sampling progress</label><output id="sampling-noise" for="sampling-frame"></output></div>
               <input id="sampling-frame" type="range" min="0" max="64" value="32">
-              <div class="range-ends"><span>Unit Gaussian</span><span>Clean samples</span></div>
+              <div class="range-ends"><span>Gaussian · std 1 per axis</span><span>Clean samples</span></div>
             </div>
             <div class="view-controls">
               <label><input type="checkbox" id="trails" checked> Trajectories</label>
               <label><input type="checkbox" id="zoom" checked> Auto zoom</label>
             </div>
           </div>
-          <div class="figure-note">Teal lines trace particles from the start to the current step. Click a particle to highlight its complete path and inspect its score. Orange outlines show the target class density at the current noise level. Auto zoom frames both panels together in the original coordinates.</div>
+          <div class="figure-note"><span id="sampling-density-guide">Orange outlines show the target class density at the current noise level.</span> Teal lines trace particles from the start to the current step. Click a particle to highlight its path and inspect its score. Auto zoom frames both panels together in the original coordinates.</div>
           <details class="inspector" id="particle-inspector" open>
             <summary>Score decomposition <span id="particle-heading"></span></summary>
             <div class="inspector-body">
