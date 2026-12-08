@@ -151,13 +151,21 @@ def run(url, executable):
               .filter(entry => entry.color === '#299765').map(entry => entry.start)""")
 
         anchors = field_anchors()
-        assert len(anchors) >= 16
+        assert len(anchors) >= 81
         assert len({x for x, y in anchors}) < len(anchors)
         assert len({y for x, y in anchors}) < len(anchors)
         page.locator("#guided").focus()
         page.keyboard.press("ArrowLeft")
         assert field_anchors() == anchors
         page.keyboard.press("ArrowRight")
+        field_anchors()
+        sampling.get_by_role("slider", name="Zoom", exact=True).fill("2")
+        expect(page.locator("#sampling-zoom-value")).to_have_text("2×")
+        zoomed_anchors = field_anchors()
+        assert len(zoomed_anchors) > len(anchors)
+        choose(sampling, "Reset")
+        expect(sampling.get_by_role("slider", name="Zoom", exact=True)).to_have_value("1")
+        assert field_anchors() == anchors
         sample_slider = page.locator("#sampling-frame")
         choose(sampling, "Play sampling animation")
         page.wait_for_function("Number(document.getElementById('sampling-frame').value) > 2")

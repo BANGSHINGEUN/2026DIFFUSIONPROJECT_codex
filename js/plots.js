@@ -78,6 +78,31 @@ export function gridTicks(plot) {
   };
 }
 
+export function fieldGrid(view, pixels, zoom) {
+  const base = Math.max(5, Math.min(11, Math.floor(pixels / 26)));
+  const target = base + 2 * Math.round(4 * Math.log2(Math.max(1, zoom)));
+  const limit = Math.max(5, Math.min(21, Math.floor(pixels / 10), target));
+  const count = limit % 2 ? limit : limit - 1;
+  const spacing = 2 * view.bound / (count + 1);
+  const axis = center => Array.from({length: count}, (_, i) => center + (i - (count - 1) / 2) * spacing);
+  return {xs: axis(view.center[0]), ys: axis(view.center[1]), spacing};
+}
+
+export function drawFieldGrid(plot, {xs, ys}) {
+  const {ctx, x, y, left, top, right, bottom} = plot;
+  ctx.beginPath();
+  for (const value of xs) {
+    ctx.moveTo(x(value), top);
+    ctx.lineTo(x(value), bottom);
+  }
+  for (const value of ys) {
+    ctx.moveTo(left, y(value));
+    ctx.lineTo(right, y(value));
+  }
+  ctx.strokeStyle = '#c4d5c65c';
+  ctx.stroke();
+}
+
 export function grid(plot, labels = true, {xs, ys} = gridTicks(plot)) {
   const {ctx, x, y, left, top, right, bottom, hero} = plot;
   ctx.fillStyle = hero ? '#6e786a' : '#606d5e';

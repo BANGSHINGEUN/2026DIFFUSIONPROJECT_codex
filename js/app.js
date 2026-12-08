@@ -1,6 +1,6 @@
 import {makeScoreQuery} from './math.js';
 import {makeDiversity} from './diversity.js';
-import {arrow, chart, cleanContours, clip, colorbar, drawGaussianPrior, drawTrees, fieldColors,
+import {arrow, chart, cleanContours, clip, colorbar, drawFieldGrid, drawGaussianPrior, drawTrees, fieldColors, fieldGrid,
   grid, gridTicks, heatmap, marker, number, samplingViews, surface} from './plots.js';
 
 const $ = id => document.getElementById(id);
@@ -36,7 +36,7 @@ const state = {
   target: 'A', w: 8, step: 68, playing: false,
   overlays: new Set(['cfg']),
   sample: {id: null, panel: 1, point: null}, fpPoint: [0, 0], residual: 'normalized',
-  trails: true, autoZoom: true,
+  trails: true, autoZoom: true, magnification: 1,
 };
 
 const canvases = [$('baseline'), $('guided')];
@@ -207,13 +207,10 @@ function positions(values, frame, index) {
   return [values[start], values[start + 1]];
 }
 
-function gridScores(frame, sigma, view, {xs, ys}) {
-  const key = `${frame}:${state.autoZoom}`;
+function gridScores(frame, sigma, {xs, ys}) {
+  const key = `${frame}:${state.autoZoom}:${xs.length}`;
   if (!scoreCache.has(key)) {
-    const inside = (values, center) => values.filter(value =>
-      Math.abs(value - center) < view.bound - 1e-9);
-    const xValues = inside(xs, view.center[0]), yValues = inside(ys, view.center[1]);
-    scoreCache.set(key, xValues.flatMap(x => yValues.map(y => {
+    scoreCache.set(key, xs.flatMap(x => ys.map(y => {
       const point = [x, y];
       return {point, fields: query(point, sigma, state.target, state.w)};
     })));
@@ -236,7 +233,8 @@ function renderSampling() {
   const trajectories = selection.trajectories;
   const frame = closest(manifest.displayFrames, state.step);
   const sigma = manifest.noise[manifest.displayFrames[frame]];
-  const view = state.autoZoom ? sampleBounds.auto[frame] : sampleBounds.full;
+  const baseView = state.autoZoom ? sampleBounds.auto[frame] : sampleBounds.full;
+  const view = {center: baseView.center, bound: baseView.bound / state.magnification};
   const frameMeta = manifest.samplingContours.frames[frame];
   let shapes = trees;
   if (frame > 0 && frameMeta) {
@@ -249,16 +247,18 @@ function renderSampling() {
   }
   const plots = canvases.map(canvas => surface(canvas, view.bound, {square: true, center: view.center}));
   const ticks = gridTicks(plots[0]);
-  const arrows = gridScores(frame, sigma, view, ticks);
+  const pixels = Math.min(...plots.map(plot => plot.right - plot.left));
+  const lattice = fieldGrid(view, pixels, sampleBounds.full.bound / view.bound);
+  const arrows = gridScores(frame, sigma, lattice);
   const panelFields = [['conditional'], [...state.overlays]];
   const visibleFields = [...new Set(panelFields.flat())];
   const norms = arrows.flatMap(({fields}) => visibleFields.map(field => Math.hypot(...fields[field])));
   norms.sort((a, b) => a - b);
-  const spacing = Math.min(ticks.xs[1] - ticks.xs[0], ticks.ys[1] - ticks.ys[0]);
-  const cap = Math.min(31, 0.8 * spacing * Math.min(...plots.map(plot => plot.unit)));
+  const cap = Math.min(31, 0.8 * lattice.spacing * Math.min(...plots.map(plot => plot.unit)));
   const scale = 0.72 * cap / Math.max(0.00001, norms[Math.floor(0.84 * norms.length)] ?? 1);
   plots.forEach((plot, panel) => {
     samplePlots[panel] = plot;
+    drawFieldGrid(plot, lattice);
     grid(plot, true, ticks);
     if (frame === 0) drawGaussianPrior(plot, Math.sqrt(manifest.initialization.displayVariance));
     else drawTrees(plot, shapes, frameMeta ?? manifest.contours, state.target);
@@ -423,6 +423,13 @@ function pointOn(plot, event) {
   return plot.point(event.offsetX, event.offsetY);
 }
 
+function setMagnification(value) {
+  state.magnification = value;
+  $('sampling-zoom').value = value;
+  $('sampling-zoom-value').value = `${number(value)}×`;
+  scoreCache.clear();
+}
+
 function connect() {
   for (const slider of strengthSliders) {
     const presets = manifest.presets;
@@ -466,10 +473,19 @@ function connect() {
     renderSampling();
   });
   $('play').addEventListener('click', () => { if (selection?.trajectories) setPlaying(!state.playing); });
-  $('reset').addEventListener('click', () => { setPlaying(false); setStep(0); });
+  $('reset').addEventListener('click', () => {
+    setPlaying(false);
+    setMagnification(1);
+    setStep(0);
+  });
   $('final').addEventListener('click', () => { setPlaying(false); setStep(manifest.noise.length - 1); });
   $('trails').addEventListener('change', event => { state.trails = event.target.checked; renderSampling(); });
   $('zoom').addEventListener('change', event => { state.autoZoom = event.target.checked; renderSampling(); });
+  $('sampling-zoom').addEventListener('input', event => {
+    if (state.playing) setPlaying(false);
+    setMagnification(event.target.valueAsNumber);
+    renderSampling();
+  });
   $('fp-contours').addEventListener('change', () => renderComparison(true));
   for (const button of all('[data-residual]')) button.addEventListener('click', () => {
     state.residual = button.dataset.residual;

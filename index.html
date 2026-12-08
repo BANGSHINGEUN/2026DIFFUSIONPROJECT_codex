@@ -98,6 +98,10 @@
               <label><input type="checkbox" id="trails" checked> Selected trajectory</label>
               <label><input type="checkbox" id="zoom" checked> Auto zoom</label>
             </div>
+            <div class="scrub viewport-zoom">
+              <div><label for="sampling-zoom">Zoom</label><output id="sampling-zoom-value" for="sampling-zoom">1×</output></div>
+              <input id="sampling-zoom" type="range" min="1" max="3" step="0.25" value="1" aria-controls="baseline guided">
+            </div>
           </div>
           <div class="figure-note"><span id="sampling-density-guide">Orange outlines show the target class density at the current noise level.</span> The left grid shows the conditional score. The right grid shows the selected fields. Click a particle to trace its path from the same starting point in both panels.</div>
           <details class="inspector" id="particle-inspector" open>
