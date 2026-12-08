@@ -1,6 +1,6 @@
 # Classifier-Free Guidance
 
-**From score fields to sampling distributions.** A static interactive article based on the full two-class, 2,032-component Autoguidance Gaussian mixture. The sampler uses exact analytical scores and a CPU Heun integrator. Canvas draws the particles, score vectors and heatmaps. D3 draws the density contours, axes and temporal charts. KaTeX renders the equations.
+**Why strong guidance can reduce diversity.** A static interactive article based on the full two-class, 2,032-component Autoguidance Gaussian mixture. The sampler uses exact analytical scores and a CPU Heun integrator. Canvas draws the particles, score vectors and heatmaps. D3 draws the density contours, axes and temporal charts. KaTeX renders the equations.
 
 ## Run or deploy
 
@@ -16,17 +16,22 @@ For GitHub Pages, commit the project files, including `data/`, `vendor/` and `.n
 
 ## Explore in five minutes
 
-1. **Sampling.** Reset and play the explorer, then jump to the final frame. Compare the conditional-score flow at `w = 1` with `w = 4`, starting from the same unit Gaussian. Teal lines connect saved states from the start to the current step. Click or keyboard-select a particle to highlight its path and inspect the raw vectors. The contours show the true class densities at each noise level. Auto zoom fits both panels in the same physical coordinates. The 31 px display cap applies to the longest arrows.
-2. **Distributions.** At `w = 1`, compare JS divergence with the independent direct-GMM control range. Switch to `w = 4` and scrub from high noise to clean. The signed map shows where the actual sampling marginal over- or under-represents the implied tilt.
-3. **Consistency.** Compare `w = 0`, `w = 1` and `w = 4`. Click either heatmap to read the exact score-derived value at that point. Switch between the normalized lecture residual and the density-weighted residual. The chart reports the tilted expectation of the absolute residual.
+1. **Diversity.** Compare `w = 1` and `w = 8`. Select a branch to see where its reference particles landed with stronger guidance. **Trace a redirected particle** highlights the same initial draw in both sampling panels. The strength chart shows the broader spread at moderate guidance and the subsequent concentration.
+2. **Sampling.** Reset and play the explorer, then jump to the final frame. Both panels start from the same unit Gaussian. Teal lines connect saved states from the start to the current step. Click or keyboard-select a particle to highlight its path and inspect the raw vectors. The contours show the true class densities at each noise level. Auto zoom fits both panels in the same physical coordinates. The 31 px display cap applies to the longest arrows.
+3. **Distributions.** At `w = 1`, compare JS divergence with the independent direct-GMM control range. Switch to `w = 4` and scrub from high noise to clean. The signed map shows where the actual sampling marginal over- or under-represents the implied tilt.
+4. **Consistency.** Compare `w = 0`, `w = 1` and `w = 4`. Click either heatmap to read the exact score-derived value at that point. Switch between the normalized lecture residual and the density-weighted residual. The chart reports the tilted expectation of the absolute residual.
 
-The guidance sliders select any integer from 0 to 8 and synchronize across the three sections. Each setting has its own precomputed trajectories and diagnostics. The sampler has 65 saved states and the comparisons use a 33-state subset. At intermediate sampler frames the latter display the nearest saved comparison frame and its own σ.
+The guidance sliders select any integer from 0 to 8 and synchronize across the experiments. Each setting has its own precomputed trajectories and diagnostics. The sampler has 65 saved states and the distribution and consistency comparisons use a 33-state subset. At intermediate sampler frames those comparisons display the nearest saved frame and its own σ.
 
 ## Mathematics
 
 With variance-time t = σ², component covariance is Σᵢ + tI. The conditional score averages the component gradients with Gaussian-mixture responsibilities. The unconditional density is the balanced mixture of classes A and B. The class-posterior gradient is G = sᶜ − sᵤ. CFG uses sᵤ + wG, the exact score of the normalized tilt p(x|c)^w p(x)^(1−w). In noise-standard-deviation time the reverse integration uses dx/dσ = −σ sCFG.
 
 The sampler comparison uses identical draws from N(0, I) at σ = 1 on both sides. Each coordinate of the Gaussian prior has variance 1. The `w = 1` flow uses the exact conditional score, and recovery of the true class distribution requires a matching noisy class initialization in the continuous-time limit. The distribution experiment below uses matching initialization to study that distinction.
+
+Above `w = 1`, the extra score is `(w − 1) ∇ log p(c | xₜ)`, and the fixed-noise tilt weights the conditional density by `p(c | xₜ)^(w − 1)`. The endpoint experiment groups the target tree into its trunk, the two first-fork stems and four subtrees. Each endpoint is assigned to the branch group or other class with the highest weighted clean density. The reported effective number of branches is `exp(−Σᵢ pᵢ log pᵢ)`, with shares normalized across target branch groups. Branch groups and sample counts affect the metric.
+
+On the default Class A comparison, increasing `w` from 1 to 8 raises mean target-class posterior probability from **69.2% to 98.8%** at σ ≈ 0.351. The endpoint effective count falls from **5.63 to 3.08**, and **87.6%** of samples land in the two largest branch groups. All 458 baseline trunk endpoints move to other groups. At `w = 3`, the effective count instead reaches **6.87**, as moderate guidance redistributes the baseline's heavy trunk share more evenly.
 
 The distribution experiment draws independent matched initializations from each tilt, using posterior-powered rejection above `w = 1` and direct mixture draws at 0 and 1. It then integrates the same ODE. The density panels use identically smoothed histograms and cell-averaged theoretical densities. JS uses unsmoothed masses on a 40 × 40 grid plus an overflow bin and measures divergence in nats.
 
@@ -86,7 +91,7 @@ python python/precompute.py --threads 4
 python python/validate.py --threads 4
 ```
 
-For a small fixture pass e.g. `--depth 2 --steps 32 --samples 1000 --particles 256 --output .cache/fixture` to precompute. The full validation targets the shipped experiment. Each precompute writes the data profile, seeds, noise schedule, grid orientation and tolerances in `data/manifest.json`. Solver intermediates in `.cache/` let a repeated run reuse the expensive trajectories. Remove the relevant cache directory when modifying the model or solver. The published arrays are little-endian Float32 and store numerical states or grid values. Quadrature and metric calculations use Float64.
+For a small fixture pass e.g. `--depth 2 --steps 32 --samples 1000 --particles 256 --output .cache/fixture` to precompute. The full validation targets the shipped experiment. Each precompute writes the data profile, seeds, noise schedule, grid orientation and tolerances in `data/manifest.json`. Run `python python/diversity.py` to rebuild just the branch measurements from the saved sampling paths. Solver intermediates in `.cache/` let a repeated run reuse the expensive trajectories. Remove the relevant cache directory when modifying the model or solver. The published arrays are little-endian Float32 and store numerical states or grid values. Quadrature and metric calculations use Float64.
 
 The browser tests also exercise relative project paths using a static server. Install Playwright into the same virtual environment and use a Chromium executable or install Playwright's bundled Chromium.
 
@@ -110,6 +115,6 @@ The shipped profile uses 1,200 display particles and 10,000 matched particles pe
 
 The direct check uses the region with density above 10⁻⁵ of its peak and an error budget of 10⁻⁵ plus 0.5% of the instantaneous mean absolute residual. The status identifies a nonzero residual when this mean exceeds both 10⁻⁵ and five times the measured weighted direct error. The independent direct check incorporates finite-domain quadrature error, which is largest near the clean endpoint. Exact w = 0 and 1 are theoretical controls.
 
-On four CPU threads (AMD EPYC 7763, Linux), generating the unit-variance profile took **692 s** and **744 MiB** peak RSS. The eighteen solver runs accounted for about **410 s**, including time shared with verification. The dataset occupies **59.6 MiB**. The default sampler fetches **4.5 MiB** first, then loads about **3.9 MiB** for the default comparison near the viewport.
+On four CPU threads (AMD EPYC 7763, Linux), generating the unit-variance profile took **692 s** and **744 MiB** peak RSS. The eighteen solver runs accounted for about **410 s**, including time shared with verification. The dataset occupies about **59.7 MiB**. The default sampler fetches **4.5 MiB** first, then loads about **3.6 MiB** for the default comparison near the viewport.
 
 See [NOTICE.md](NOTICE.md) for data provenance and licenses. The mathematical background follows [Ho & Salimans](https://arxiv.org/abs/2207.12598), the [Autoguidance paper](https://arxiv.org/abs/2406.02507) and the course's Lecture 6 (slides 14–17).

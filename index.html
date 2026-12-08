@@ -19,6 +19,7 @@
       <a class="brand" href="#top"><span class="brand-mark" aria-hidden="true">✳︎</span> Diffusion Lab</a>
       <nav aria-label="Sections">
         <a href="#sampling" aria-current="location">Sampling</a>
+        <a href="#diversity">Diversity</a>
         <a href="#distribution">Distributions</a>
         <a href="#consistency">Consistency</a>
       </nav>
@@ -31,10 +32,10 @@
         <div class="hero-copy">
           <p class="eyebrow"><span></span> An interactive visual essay</p>
           <h1>Classifier-Free<br><em>Guidance</em></h1>
-          <p class="hero-summary">Follow particles from noise to a fractal tree, then see where the density implied by guidance diverges from what the sampler produces.</p>
+          <p class="hero-summary">Why do some branches disappear under strong guidance? Follow the same particles to see how stronger class preference can concentrate samples on a few branches.</p>
           <div class="hero-links">
-            <a class="primary" href="#sampling">Explore sampling <span aria-hidden="true">↓</span></a>
-            <a class="text-link" href="#method">Read the method <span aria-hidden="true">→</span></a>
+            <a class="primary" href="#diversity">Track diversity <span aria-hidden="true">↓</span></a>
+            <a class="text-link" href="#sampling">Explore sampling <span aria-hidden="true">→</span></a>
           </div>
         </div>
         <figure class="hero-figure">
@@ -58,8 +59,8 @@
         <div class="explorer" id="sampling-explorer" aria-busy="true">
           <div class="toolbar">
             <div class="scrub strength-control">
-              <div><label for="sampling-strength">Guidance strength <i>w</i></label><output for="sampling-strength">4</output></div>
-              <input id="sampling-strength" data-strength type="range" min="0" max="8" step="1" value="4" aria-label="Sampling guidance strength">
+              <div><label for="sampling-strength">Guidance strength <i>w</i></label><output for="sampling-strength">8</output></div>
+              <input id="sampling-strength" data-strength type="range" min="0" max="8" step="1" value="8" aria-label="Sampling guidance strength">
               <div class="range-ends"><span>0</span><span>8</span></div>
             </div>
             <div class="control-field class-control"><span>Target class</span><div class="segments" data-control="class" aria-label="Sampling target class"></div></div>
@@ -79,7 +80,7 @@
               <canvas id="baseline" tabindex="0" aria-label="Conditional score trajectories from the standard Gaussian. Use left and right arrows to select a particle."></canvas>
             </figure>
             <figure class="plot-card">
-              <figcaption><div><strong id="guided-title">CFG flow</strong><small id="guided-subtitle">Extrapolated score · shared start</small></div><span class="value-tag accent" id="guided-label">w = 4</span></figcaption>
+              <figcaption><div><strong id="guided-title">CFG flow</strong><small id="guided-subtitle">Extrapolated score · shared start</small></div><span class="value-tag accent" id="guided-label">w = 8</span></figcaption>
               <canvas id="guided" tabindex="0" aria-label="Selected score flow trajectories. Use left and right arrows to select a particle."></canvas>
             </figure>
           </div>
@@ -120,6 +121,51 @@
         </div>
       </section>
 
+      <section id="diversity" aria-labelledby="diversity-title">
+        <div class="section-intro">
+          <h2 id="diversity-title">Why can guidance reduce diversity?</h2>
+          <p>Extra guidance pushes particles toward higher probability of the target class. At a fixed noise level, the tilt weights the conditional density by p(c | x<sub>t</sub>)<sup>w−1</sup>. During sampling, particles that would reach different branches can end up together.</p>
+        </div>
+        <div class="explorer">
+          <div class="toolbar">
+            <div class="scrub strength-control">
+              <div><label for="diversity-strength">Guidance strength <i>w</i></label><output for="diversity-strength">8</output></div>
+              <input id="diversity-strength" data-strength type="range" min="0" max="8" step="1" value="8" aria-label="Diversity guidance strength">
+              <div class="range-ends"><span>0</span><span>8</span></div>
+            </div>
+            <div class="control-field class-control"><span>Target class</span><div class="segments" data-control="class" aria-label="Diversity target class"></div></div>
+          </div>
+          <p class="load-status" id="diversity-status" role="status">Loading branch statistics…</p>
+          <div class="diversity-content" hidden>
+            <dl class="diversity-metrics">
+              <div><dt id="diversity-probe-label">Target-class probability during sampling</dt><dd id="diversity-probability"></dd><small>Mean model posterior in each particle set</small></div>
+              <div><dt>Effective branches at the endpoint</dt><dd id="diversity-effective"></dd><small id="diversity-effective-note"></small></div>
+            </dl>
+            <div class="diversity-detail">
+              <figure class="branch-figure">
+                <svg id="branch-map" viewBox="0 0 256 245" role="img" aria-label="Target tree with the selected branch group highlighted"></svg>
+                <figcaption id="branch-caption"></figcaption>
+              </figure>
+              <div class="branch-data">
+                <div class="branch-table">
+                  <table aria-label="Endpoint shares for each branch group">
+                    <thead><tr><th scope="col">Endpoint group</th><th scope="col">w = 1</th><th scope="col" id="branch-guided-weight">w = 8</th><th scope="col">Change</th></tr></thead>
+                    <tbody id="branch-rows"></tbody>
+                  </table>
+                </div>
+                <p class="branch-report" id="branch-report" aria-live="polite"></p>
+                <button type="button" class="primary" id="trace-branch" hidden>Trace a redirected particle <span aria-hidden="true">↑</span></button>
+              </div>
+            </div>
+            <div class="chart-card diversity-chart-card">
+              <div class="chart-heading"><div><h3>Does diversity always fall?</h3><p id="diversity-trend-summary"></p></div></div>
+              <div id="diversity-chart" class="chart" aria-label="Effective number of target-class branch groups for each guidance strength"></div>
+            </div>
+            <p class="figure-note" id="diversity-method"></p>
+          </div>
+        </div>
+      </section>
+
       <section id="distribution" aria-labelledby="distribution-title">
         <div class="section-intro">
           <h2 id="distribution-title">What distribution does CFG actually sample?</h2>
@@ -129,8 +175,8 @@
         <div class="explorer" id="distribution-explorer" aria-busy="true">
           <div class="toolbar">
             <div class="scrub strength-control">
-              <div><label for="distribution-strength">Guidance strength <i>w</i></label><output for="distribution-strength">4</output></div>
-              <input id="distribution-strength" data-strength type="range" min="0" max="8" step="1" value="4" aria-label="Distribution guidance strength">
+              <div><label for="distribution-strength">Guidance strength <i>w</i></label><output for="distribution-strength">8</output></div>
+              <input id="distribution-strength" data-strength type="range" min="0" max="8" step="1" value="8" aria-label="Distribution guidance strength">
               <div class="range-ends"><span>0</span><span>8</span></div>
             </div>
             <div class="control-field class-control"><span>Target class</span><div class="segments" data-control="class" aria-label="Distribution target class"></div></div>
@@ -170,8 +216,8 @@
         <div class="explorer" id="consistency-explorer" aria-busy="true">
           <div class="toolbar">
             <div class="scrub strength-control">
-              <div><label for="consistency-strength">Guidance strength <i>w</i></label><output for="consistency-strength">4</output></div>
-              <input id="consistency-strength" data-strength type="range" min="0" max="8" step="1" value="4" aria-label="Consistency guidance strength">
+              <div><label for="consistency-strength">Guidance strength <i>w</i></label><output for="consistency-strength">8</output></div>
+              <input id="consistency-strength" data-strength type="range" min="0" max="8" step="1" value="8" aria-label="Consistency guidance strength">
               <div class="range-ends"><span>0</span><span>8</span></div>
             </div>
             <div class="control-field class-control"><span>Target class</span><div class="segments" data-control="class" aria-label="Consistency target class"></div></div>

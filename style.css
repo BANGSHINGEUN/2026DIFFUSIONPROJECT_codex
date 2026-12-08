@@ -120,6 +120,30 @@ th:first-child,td:first-child{text-align:left}
 .chart svg{display:block;width:100%;height:auto;overflow:visible}
 .chart-legend{display:flex;flex-wrap:wrap;gap:10px 16px;font-size:11px;color:var(--muted);margin-inline:6px}
 .chart-legend i{width:14px;height:2px;display:inline-block;background:var(--curve);vertical-align:middle;margin-right:4px}
+.diversity-metrics{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));margin:0;border-bottom:1px solid var(--line);background:#fafbf5}
+.diversity-metrics>div{padding:16px 20px}
+.diversity-metrics>div+div{border-left:1px solid var(--line)}
+.diversity-metrics dt{font-size:13px;font-weight:750;color:var(--green)}
+.diversity-metrics dd{margin:4px 0;font:570 clamp(26px,4vw,44px)/1 var(--serif);letter-spacing:-.045em;color:var(--deep)}
+.diversity-metrics small{font-size:11px;color:var(--muted)}
+.diversity-detail{display:grid;grid-template-columns:minmax(210px,1fr) minmax(0,2.3fr);gap:18px;padding:16px}
+.branch-figure{display:flex;flex-direction:column;align-items:center;justify-content:center;border:1px solid #e4e8db;border-radius:8px;background:#f7f8ef;padding:8px}
+.branch-figure svg{display:block;width:100%;max-width:256px}
+.branch-figure figcaption{font-size:12px;font-weight:750;color:var(--green);margin:4px 0}
+.branch-data,.branch-table{min-width:0}
+.branch-table th,.branch-table td{padding:3px 7px}
+.branch-table button{border:1px solid transparent;border-radius:4px;background:transparent;text-align:left;padding:4px 6px;font-size:12px;font-weight:720}
+.branch-table button:hover,.branch-table button[aria-pressed=true]{background:var(--soft);border-color:#d6e4d5;color:var(--green)}
+.branch-share{width:26%}
+.branch-bar{position:relative;isolation:isolate;background:#f5f5ed;padding:3px 5px;border-radius:4px;overflow:hidden}
+.branch-bar::before{position:absolute;inset:0 auto 0 0;z-index:-1;width:var(--share);content:"";background:#e0e2d6}
+.guided-share .branch-bar::before{background:#c2dcc9}
+.branch-table .loss{color:#904c32;font-weight:720}
+.branch-table .gain{color:var(--green);font-weight:720}
+.branch-report{font-size:13px;color:var(--muted);margin:9px 0}
+#trace-branch{padding:6px 10px;font-size:12px}
+#trace-branch:disabled{opacity:.55;cursor:wait}
+.diversity-chart-card .chart{min-height:170px}
 .lecture-details{margin:0 0 13px;border:1px solid var(--line);border-radius:8px;padding-bottom:0}
 .lecture-details p,.lecture-details .equations{padding:0 16px 10px;color:var(--muted);font-size:13px}
 .residual-tools{display:flex;align-items:center;flex-wrap:wrap;gap:10px;padding:11px 16px 0}
@@ -141,4 +165,6 @@ footer a:hover{text-decoration:underline}
 @media(max-width:1040px){.shell{width:calc(100% - 56px)}.toolbar{gap:10px 16px}.overlays{margin-left:0}.transport{gap:10px}.hero-inner{gap:32px}}
 @media(max-width:740px){.shell{width:calc(100% - 32px)}.hero-inner{grid-template-columns:1fr;padding-block:28px;gap:24px}.header-inner{height:57px;grid-template-columns:auto 1fr}.header-source{display:none}nav{justify-self:end;gap:8px}nav a{font-size:11px}.brand{font-size:14px;gap:6px}.brand-mark{width:23px;height:23px;font-size:17px}.hero-summary{margin-top:14px}.hero-links{margin-top:16px}.hero-plot{height:250px}.article section{padding-block:31px}.toolbar{padding-inline:10px}.paired,.tripled{padding:10px 9px 0;gap:6px}.plot-card figcaption{padding:6px}.plot-card figcaption strong{font-size:11px}.plot-card figcaption small{font-size:10px}.transport{flex-wrap:wrap;padding-inline:9px}.transport .scrub{order:3;min-width:100%}.view-controls{margin-left:auto}.inspector-body,.method{grid-template-columns:1fr}.compare-control{margin-left:0;min-width:140px;max-width:none}.tripled{grid-template-columns:1fr}.tripled canvas{height:235px}.figure-note,.chart-card,.point-readout{padding-inline:9px}.footer-inner{flex-wrap:wrap}}
 @media(max-width:400px){.class-control{margin-inline:0}.plot-card canvas{height:165px}.hero-figure figcaption{font-size:10px}.segments button{padding-inline:7px}.value-tag{padding-inline:3px}.plot-card figcaption{align-items:start}.residual-tools{padding-inline:9px}}
+@media(max-width:740px){.site-header nav{gap:4px}.site-header nav a{font-size:10px;padding-inline:1px}.diversity-detail{grid-template-columns:1fr;padding:10px;gap:10px}.diversity-metrics>div{padding:10px}.branch-figure svg{max-height:155px}.branch-table th,.branch-table td{padding-inline:3px}.branch-table button{padding-inline:3px}.branch-table .branch-bar{padding-inline:3px}}
+@media(max-width:360px){.header-inner{height:auto;grid-template-columns:1fr;gap:3px;padding-top:6px}.site-header nav{justify-self:start;width:100%;justify-content:space-between}.site-header nav a{height:29px}}
 @media(prefers-reduced-motion:reduce){html{scroll-behavior:auto}}

@@ -1,4 +1,5 @@
 import {makeScoreQuery} from './math.js';
+import {makeDiversity} from './diversity.js';
 import {arrow, chart, cleanContours, clip, colorbar, drawTrees, fieldColors,
   grid, heatmap, marker, number, samplingViews, surface} from './plots.js';
 
@@ -32,7 +33,7 @@ function binary(name, length) {
 }
 
 const state = {
-  target: 'A', w: 4, step: 68, playing: false,
+  target: 'A', w: 8, step: 68, playing: false,
   overlays: new Set(['conditional', 'guidance']),
   sample: {id: 0, panel: 1, point: null}, fpPoint: [0, 0], residual: 'normalized',
   trails: true, autoZoom: true,
@@ -47,7 +48,7 @@ const plotsBySection = {
   distribution: [$('tilt'), $('actual'), $('difference')],
   consistency: [$('magnitude'), $('residual')],
 };
-let manifest, query, trees, selection, pending = 0, activePlotFrame = -1;
+let manifest, query, trees, selection, diversity, pending = 0, activePlotFrame = -1;
 const samplingShapes = [];
 let samplingDensities;
 let compareRequested = false;
@@ -100,6 +101,12 @@ function syncStrength(w) {
   }
 }
 
+function selectWeight(w) {
+  if (state.playing) setPlaying(false);
+  state.w = w;
+  return loadSelection();
+}
+
 function loadMaps(ready, ticket) {
   const compareSections = ['distribution', 'consistency'];
   const length = manifest.comparisonFrames.length * manifest.grid ** 2;
@@ -131,6 +138,7 @@ async function loadSelection() {
   scoreCache = [];
   activePlotFrame = -1;
   selection = ready;
+  diversity?.update(target, w);
   samplePlots.length = fpPlots.length = 0;
   for (const [name, canvases] of Object.entries(plotsBySection)) {
     if (name === 'sampling' || compareRequested) status(name, `Loading class ${target} · w = ${w}…`, true);
@@ -151,12 +159,36 @@ async function loadSelection() {
       ready.trajectories = trajectories;
       sampleBounds = samplingViews(trajectories, manifest.particles, manifest.displayFrames.length);
       status('sampling', '', false);
+      diversity?.setReady(true);
       renderSampling();
     }).catch(error => {
       if (ticket !== pending) return;
       status('sampling', `Could not load data. Select the preset again to retry. ${error.message}`, false);
     });
   await Promise.all([sampler, compareRequested ? loadMaps(ready, ticket) : null]);
+}
+
+function traceParticle(id) {
+  if (!selection?.trajectories) return;
+  setPlaying(false);
+  state.sample = {id, panel: 1, point: null};
+  state.trails = $('trails').checked = true;
+  $('particle-inspector').open = true;
+  setStep(manifest.displayFrames.at(-1));
+  $('guided').focus({preventScroll: true});
+  document.querySelector('.sampler-plots').scrollIntoView({block: 'center'});
+}
+
+async function loadDiversity() {
+  try {
+    const data = await (await request('diversity.json')).json();
+    diversity = makeDiversity($('diversity'), data, selectWeight, traceParticle);
+    diversity.update(state.target, state.w);
+    diversity.setReady(Boolean(selection?.trajectories));
+    $('diversity-status').textContent = '';
+  } catch (error) {
+    $('diversity-status').textContent = `Could not load branch statistics. ${error.message}`;
+  }
 }
 
 function positions(values, frame, index) {
@@ -400,10 +432,7 @@ function connect() {
       if (state.playing) setPlaying(false);
       syncStrength(slider.valueAsNumber);
     });
-    slider.addEventListener('change', () => {
-      state.w = slider.valueAsNumber;
-      loadSelection();
-    });
+    slider.addEventListener('change', () => selectWeight(slider.valueAsNumber));
   }
   all('[data-control=class]').forEach(container => {
     container.replaceChildren(...['A', 'B'].map(value => {
@@ -497,6 +526,7 @@ function connect() {
     resizeRequest = requestAnimationFrame(() => {
       renderHero();
       renderSampling();
+      diversity?.resize();
       renderComparison(true);
     });
   });
@@ -547,11 +577,12 @@ async function start() {
       Math.abs(m.noise[step] - 0.12) < Math.abs(m.noise[best] - 0.12) ? step : best);
     connect();
     renderHero();
-    await loadSelection();
+    await Promise.all([loadSelection(), loadDiversity()]);
   } catch (error) {
     for (const section of Object.keys(plotsBySection)) {
       status(section, `Unable to load the explorer. Serve the repository over HTTP and check the generated data. ${error.message}`, false);
     }
+    $('diversity-status').textContent = 'Unable to load branch statistics.';
   }
 }
 start();

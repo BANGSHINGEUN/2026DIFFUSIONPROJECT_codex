@@ -9,6 +9,7 @@ import numpy as np
 
 from analysis import direct, grid_fields, histogram, js_distance, reduce_cells, residual, target_fields
 from dataset import trees
+from diversity import ASSET, measure
 from engine import Mixture, schedule, solve
 from precompute import ROOT
 
@@ -150,6 +151,32 @@ def binary_checks(directory, m):
     print("Static binaries: shape, finite values, common initialization and zero residual assets passed")
 
 
+def diversity_checks(directory, m, threads):
+    stored = json.loads((directory / ASSET).read_text())
+    computed = measure(directory, m, threads)
+    assert stored["particles"] == computed["particles"]
+    near(stored["sigma"], computed["sigma"], 1e-12)
+    for letter, groups in computed["classes"].items():
+        actual = stored["classes"][letter]
+        assert actual["branches"] == groups["branches"]
+        for w, sample in groups["profiles"].items():
+            profile = actual["profiles"][w]
+            for key in ("counts", "moves", "examples"):
+                assert profile[key] == sample[key]
+            matrix = np.asarray(profile["moves"])
+            assert matrix.sum() == m["particles"]
+            np.testing.assert_array_equal(matrix.sum(axis=1), groups["profiles"]["1"]["counts"])
+            np.testing.assert_array_equal(matrix.sum(axis=0), profile["counts"])
+            if w == "1":
+                np.testing.assert_array_equal(matrix, np.diag(profile["counts"]))
+            near(profile["probability"], sample["probability"], 1e-10)
+            if sample["effective"] is None:
+                assert profile["effective"] is None
+            else:
+                near(profile["effective"], sample["effective"], 1e-10)
+    print("Branch shares, matched transitions and effective diversity passed")
+
+
 def converge_solver(gmm, m):
     rng = np.random.default_rng(RNG + 1)
     worst = []
@@ -236,6 +263,7 @@ def main():
     two_gaussians(args.threads)
     manifest_checks(m)
     binary_checks(args.data, m)
+    diversity_checks(args.data, m, args.threads)
     if not args.quick:
         converge_solver(gmm, m)
         refine(gmm, m)

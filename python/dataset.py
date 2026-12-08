@@ -7,15 +7,16 @@ import numpy as np
 UPSTREAM = "4bf8162f601bcc09472ce8a32dd0cbe8889dc8fc"
 
 
-def trees(depth=6):
+def tree_geometry(depth=6):
     rng = np.random.RandomState(2)
     origin = np.array([0.0030, 0.0325])
     scale = np.array([1.3136, 1.3844])
     result = []
+    branches = []
     for angle in (np.pi * 0.25, np.pi * 1.25):
-        weights, means, covariances, depths = [], [], [], []
+        weights, means, covariances, paths = [], [], [], []
 
-        def branch(level, position, direction):
+        def branch(level, position, direction, path):
             if level >= 7:
                 return
             axis = np.array([np.cos(direction), np.sin(direction)])
@@ -28,17 +29,22 @@ def trees(depth=6):
                 weights.append(length * 0.5**level)
                 means.append((position + axis * length * offset) * scale)
                 covariances.append(covariance)
-                depths.append(level)
-            for sign in (1, -1):
+                paths.append(path)
+            for sign, fork in ((1, "L"), (-1, "R")):
                 branch(level + 1, position + axis * length,
-                       direction + sign * 0.7**level * (rng.randn() * 0.2 + 1))
+                       direction + sign * 0.7**level * (rng.randn() * 0.2 + 1), path + fork)
 
-        branch(0, origin, angle)
-        keep = np.array(depths) <= depth
+        branch(0, origin, angle, "")
+        keep = np.array([len(path) <= depth for path in paths])
         weights = np.array(weights)[keep]
         result.append((weights / weights.sum(), np.array(means)[keep],
                        np.array(covariances)[keep]))
-    return result
+        branches.append(np.array(paths)[keep])
+    return result, branches
+
+
+def trees(depth=6):
+    return tree_geometry(depth)[0]
 
 
 def export(classes):

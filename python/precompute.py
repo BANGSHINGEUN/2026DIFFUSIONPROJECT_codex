@@ -11,6 +11,7 @@ import numpy as np
 from analysis import (direct, grid, grid_fields, histogram, js_distance, reduce_cells,
                       residual, smooth_display, tail_bound, target_fields)
 from dataset import UPSTREAM, export, trees
+from diversity import export_diversity
 from engine import Mixture, RHO, SIGMA_MAX, SIGMA_MIN, schedule, solve
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -207,7 +208,7 @@ def main():
         binary(output / datasets[tag]["density"], arrays)
     for letter, arrays in stored_magnitude.items():
         binary(output / common[letter]["magnitude"], arrays)
-    write_json(output / "manifest.json", {
+    manifest = {
         "version": 1, "dataset": {"geometry": "NVIDIA EDM2 seeded toy GMM", "depth": args.depth,
             "componentsPerClass": len(classes[0][0]), "seed": 2, "upstreamCommit": UPSTREAM,
             "classPriors": {"A": 0.5, "B": 0.5}},
@@ -227,7 +228,9 @@ def main():
         "estimator": "histogram; both display densities smoothed by identical one-cell Gaussian; JS uses unsmoothed aggregated masses plus overflow",
         "tolerance": {"directAbs": 1e-5, "directRelative": 0.005, "residualDisplay": 1e-5, "maskRelative": 1e-5},
         "common": common, "datasets": datasets,
-    })
+    }
+    export_diversity(output, manifest, args.threads)
+    write_json(output / "manifest.json", manifest)
     print(f"Generated assets in {time.perf_counter() - start:.1f}s | "
           f"peak RSS {resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1024:.1f} MiB", flush=True)
 

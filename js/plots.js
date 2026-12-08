@@ -195,7 +195,7 @@ export function marker(plot, point) {
   ctx.restore();
 }
 
-export function chart(element, series, index, unit, onSelect) {
+export function chart(element, series, index, unit, onSelect, axis = {}) {
   const width = Math.max(290, element.clientWidth), height = 205;
   const pad = {top: 15, bottom: 36, left: 56, right: 22};
   const last = series[0].values.length - 1;
@@ -211,13 +211,13 @@ export function chart(element, series, index, unit, onSelect) {
   yAxis.selectAll('line').attr('stroke', '#e8eadf');
   yAxis.selectAll('text').attr('fill', '#536459').attr('dx', '-4');
   svg.append('g').attr('transform', `translate(0,${height - pad.bottom})`)
-    .call(d3.axisBottom(x).tickValues([0, last / 4, last / 2, last * 3 / 4, last])
-      .tickFormat(v => Math.round(100 * v / last) + '%'))
+    .call(d3.axisBottom(x).tickValues(axis.ticks ?? [0, last / 4, last / 2, last * 3 / 4, last])
+      .tickFormat(axis.format ?? (v => Math.round(100 * v / last) + '%')))
     .attr('color', '#5e6d61');
   svg.append('text').attr('x', width / 2).attr('y', height - 4)
     .attr('text-anchor', 'middle').attr('fill', '#536459').attr('font-size', 10)
-    .text('Saved reverse schedule · high noise → clean');
-  const range = d3.line().x((_, i) => x(i)).y(v => y(v));
+    .text(axis.title ?? 'Saved reverse schedule · high noise → clean');
+  const range = d3.line().defined(Number.isFinite).x((_, i) => x(i)).y(v => y(v));
   for (const [i, line] of series.entries()) {
     const color = line.selected ? sequential : [orange, '#688598', '#80649c'][i % 3];
     line.color = color;
@@ -229,9 +229,11 @@ export function chart(element, series, index, unit, onSelect) {
   const selected = series.find(line => line.selected);
   svg.append('line').attr('x1', x(index)).attr('x2', x(index)).attr('y1', pad.top)
     .attr('y2', height - pad.bottom).attr('stroke', '#a5b2a3').attr('stroke-dasharray', '3 3');
-  svg.append('circle').attr('cx', x(index)).attr('cy', y(selected.values[index]))
-    .attr('r', 4.3).attr('stroke', '#fffdfa').attr('stroke-width', 1.5).attr('fill', sequential)
-    .append('title').text(number(selected.values[index]) + ' ' + unit);
+  if (Number.isFinite(selected.values[index])) {
+    svg.append('circle').attr('cx', x(index)).attr('cy', y(selected.values[index]))
+      .attr('r', 4.3).attr('stroke', '#fffdfa').attr('stroke-width', 1.5).attr('fill', sequential)
+      .append('title').text(number(selected.values[index]) + ' ' + unit);
+  }
   svg.append('rect').attr('x', pad.left).attr('y', pad.top).attr('width', width - pad.left - pad.right)
     .attr('height', height - pad.top - pad.bottom).attr('fill', 'transparent').style('cursor', 'crosshair')
     .on('click', event => onSelect(Math.round(x.invert(d3.pointer(event, svg.node())[0]))));
