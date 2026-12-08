@@ -62,18 +62,16 @@ def run(url, executable):
           const count = manifest.particles, last = manifest.displayFrames.length - 1;
           const views = samplingViews(panels, count, last + 1);
           const {bound, center} = views.auto[0];
-          if (bound !== 3 || center.some(value => value !== 0)) {
-            throw new Error('Expected the Gaussian prior to start in a centered ±3 viewport');
+          if (bound !== 2 || views.full.bound !== 2 || center.some(value => value !== 0)) {
+            throw new Error('Expected a centered ±2 starting and fixed viewport');
           }
-          return [0, last].map(frame => {
-            const spans = [0, 1].map(axis => {
-              const xs = Array.from({length: count}, (_, i) => panels[0][2 * (frame * count + i) + axis]);
-              return d3.quantile(xs, 0.975) - d3.quantile(xs, 0.025);
-            });
-            return Math.max(...spans) / (2 * views.auto[frame].bound);
+          const spans = [0, 1].map(axis => {
+            const xs = Array.from({length: count}, (_, i) => panels[0][2 * (last * count + i) + axis]);
+            return d3.quantile(xs, 0.975) - d3.quantile(xs, 0.025);
           });
+          return Math.max(...spans) / (2 * views.auto[last].bound);
         }""")
-        assert all(0.55 < v < 0.85 for v in cover) and abs(cover[0] - cover[1]) < 0.1, cover
+        assert 0.55 < cover < 0.85, cover
         first = text("#particle-description")
         choose(sampling, "Unconditional")
         expect(sampling.get_by_role("button", name="Unconditional", exact=True)).to_have_attribute("aria-pressed", "true")
@@ -99,25 +97,40 @@ def run(url, executable):
         assert matching_panels, "Identical state produced different canvases at w=1"
         page.evaluate("""() => {
           const canvas = document.querySelector('#guided');
-          window.withTrajectories = canvas.getContext('2d').getImageData(0, 0, canvas.width, canvas.height).data;
+          const ctx = canvas.getContext('2d');
+          const {beginPath, moveTo, stroke} = ctx;
+          let start;
+          window.plotStrokes = [];
+          ctx.beginPath = function() { start = null; return beginPath.call(this); };
+          ctx.moveTo = function(x, y) { start ??= [x, y]; return moveTo.call(this, x, y); };
+          ctx.stroke = function(...args) {
+            window.plotStrokes.push({ color: this.strokeStyle, start });
+            return stroke.apply(this, args);
+          };
         }""")
-        page.get_by_label("Trajectories", exact=True).uncheck()
-        changed = page.locator("#guided").evaluate("""canvas => {
-          const pixels = canvas.getContext('2d').getImageData(0, 0, canvas.width, canvas.height).data;
-          let changed = 0;
-          for (let i = 0; i < pixels.length; i += 4) {
-            if (Math.abs(window.withTrajectories[i] - pixels[i]) > 20) changed++;
-          }
-          return changed;
-        }""")
-        assert changed > 250, f"Expected visible trajectories at the final frame, got {changed} px"
-        page.get_by_label("Trajectories", exact=True).check()
+        trajectory = page.get_by_label("Selected trajectory", exact=True)
+        trajectory.uncheck()
+        count_without_path = page.evaluate("window.plotStrokes.splice(0).length")
+        trajectory.check()
+        assert page.evaluate("window.plotStrokes.splice(0).length") == count_without_path + 1
         expect(page.locator("#condition")).to_contain_text("R ≡ 0")
         expect(page.locator("#fp-value")).to_have_text("0")
         choose(sampling, "Reset")
         assert "σ = 1" in text("#sampling-noise")
         assert "step 0/" in text("#sampling-noise")
         expect(page.locator("#sampling-density-guide")).to_contain_text("1σ circle has radius 1")
+        def field_anchors():
+            return page.evaluate("""window.plotStrokes.splice(0)
+              .filter(entry => entry.color === '#299765').map(entry => entry.start)""")
+
+        anchors = field_anchors()
+        assert len(anchors) >= 16
+        assert len({x for x, y in anchors}) < len(anchors)
+        assert len({y for x, y in anchors}) < len(anchors)
+        page.locator("#guided").focus()
+        page.keyboard.press("ArrowLeft")
+        assert field_anchors() == anchors
+        page.keyboard.press("ArrowRight")
         sample_slider = page.locator("#sampling-frame")
         choose(sampling, "Play sampling animation")
         page.wait_for_function("Number(document.getElementById('sampling-frame').value) > 2")

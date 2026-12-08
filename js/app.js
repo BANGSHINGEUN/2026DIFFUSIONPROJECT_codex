@@ -1,7 +1,7 @@
 import {makeScoreQuery} from './math.js';
 import {makeDiversity} from './diversity.js';
 import {arrow, chart, cleanContours, clip, colorbar, drawGaussianPrior, drawTrees, fieldColors,
-  grid, heatmap, marker, number, samplingViews, surface} from './plots.js';
+  grid, gridTicks, heatmap, marker, number, samplingViews, surface} from './plots.js';
 
 const $ = id => document.getElementById(id);
 const all = selector => [...document.querySelectorAll(selector)];
@@ -52,7 +52,8 @@ let manifest, query, trees, selection, diversity, pending = 0, activePlotFrame =
 const samplingShapes = [];
 let samplingDensities;
 let compareRequested = false;
-let scoreCache = [], resizeRequest, playbackRequest, sampleBounds;
+const scoreCache = new Map();
+let resizeRequest, playbackRequest, sampleBounds;
 
 function tag(w = state.w) {
   return state.target + '-' + w;
@@ -138,7 +139,7 @@ async function loadSelection() {
   const length = manifest.displayFrames.length * manifest.particles * 2;
   const ready = {chosen, target, w};
   updateControls();
-  scoreCache = [];
+  scoreCache.clear();
   activePlotFrame = -1;
   selection = ready;
   diversity?.update(target, w);
@@ -200,27 +201,22 @@ function positions(values, frame, index) {
   return [values[start], values[start + 1]];
 }
 
-function arrowRows(frame, sigma, trajectories) {
-  if (!scoreCache[frame]) {
-    const ids = Array.from({length: 19}, (_, i) => Math.floor(i * manifest.particles / 19));
-    scoreCache[frame] = trajectories.map((values, panel) => ids.map(id => {
-      const point = positions(values, frame, id);
-      return { point, fields: query(point, sigma, state.target, panel ? state.w : 1) };
-    }));
+function gridScores(frame, sigma, view, {xs, ys}) {
+  const key = `${frame}:${state.autoZoom}`;
+  if (!scoreCache.has(key)) {
+    const inside = (values, center) => values.filter(value =>
+      Math.abs(value - center) < view.bound - 1e-9);
+    const xValues = inside(xs, view.center[0]), yValues = inside(ys, view.center[1]);
+    scoreCache.set(key, xValues.flatMap(x => yValues.map(y => {
+      const point = [x, y];
+      return {point, fields: query(point, sigma, state.target, state.w)};
+    })));
   }
-  const rows = scoreCache[frame].map(panel => [...panel]);
-  const chosen = state.sample;
-  if (chosen.id !== null) {
-    trajectories.forEach((values, panel) => {
-      const point = positions(values, frame, chosen.id);
-      rows[panel].push({point, fields: query(point, sigma, state.target, panel ? state.w : 1)});
-    });
-  } else if (chosen.point) {
-    rows.forEach((row, panel) => row.push({
-      point: chosen.point, fields: query(chosen.point, sigma, state.target, panel ? state.w : 1),
-    }));
-  }
-  return rows;
+  return scoreCache.get(key);
+}
+
+function panelVector(fields, field, panel) {
+  return panel === 0 && field === 'cfg' ? fields.conditional : fields[field];
 }
 
 function tracePath(plot, values, frame, particle) {
@@ -249,33 +245,25 @@ function renderSampling() {
     }
     shapes = samplingShapes[frame];
   }
-  const arrows = state.overlays.size ? arrowRows(frame, sigma, trajectories) : [[], []];
+  const plots = canvases.map(canvas => surface(canvas, view.bound, {square: true, center: view.center}));
+  const ticks = gridTicks(plots[0]);
+  const arrows = state.overlays.size ? gridScores(frame, sigma, view, ticks) : [];
   const fieldNames = [...state.overlays];
-  const norms = arrows.flatMap(panel => panel.flatMap(p => fieldNames.map(field => Math.hypot(...p.fields[field]))));
+  const norms = arrows.flatMap(({fields}) => fieldNames.flatMap(field =>
+    [0, 1].map(panel => Math.hypot(...panelVector(fields, field, panel)))));
   norms.sort((a, b) => a - b);
-  const scale = 22 / Math.max(0.00001, norms[Math.floor(0.84 * norms.length)] ?? 1);
-  canvases.forEach((canvas, panel) => {
-    const plot = surface(canvas, view.bound, {square: true, center: view.center});
+  const spacing = Math.min(ticks.xs[1] - ticks.xs[0], ticks.ys[1] - ticks.ys[0]);
+  const cap = Math.min(31, 0.8 * spacing * Math.min(...plots.map(plot => plot.unit)));
+  const scale = 0.72 * cap / Math.max(0.00001, norms[Math.floor(0.84 * norms.length)] ?? 1);
+  plots.forEach((plot, panel) => {
     samplePlots[panel] = plot;
-    grid(plot);
+    grid(plot, true, ticks);
     if (frame === 0) drawGaussianPrior(plot, Math.sqrt(manifest.initialization.displayVariance));
     else drawTrees(plot, shapes, frameMeta ?? manifest.contours, state.target);
     const values = trajectories[panel];
     const {ctx, x, y} = plot;
     const chosen = state.sample;
     clip(plot);
-    if (state.trails && frame > 0) {
-      ctx.lineCap = ctx.lineJoin = 'round';
-      ctx.strokeStyle = '#2a615cb3';
-      ctx.lineWidth = 1.65;
-      ctx.beginPath();
-      const count = Math.min(22, manifest.particles);
-      for (let i = 0; i < count; i++) {
-        const id = Math.floor((i + 0.5) * manifest.particles / count);
-        tracePath(plot, values, frame, id);
-      }
-      ctx.stroke();
-    }
     ctx.beginPath();
     const start = frame * manifest.particles * 2;
     const radius = manifest.particles < 450 ? 1.6 : 1.22;
@@ -284,15 +272,18 @@ function renderSampling() {
       ctx.moveTo(px + radius, py);
       ctx.arc(px, py, radius, 0, 2 * Math.PI);
     }
-    ctx.fillStyle = '#263d33a6';
+    ctx.fillStyle = '#263d337a';
     ctx.fill();
-    for (const row of arrows[panel]) {
-      for (const field of fieldNames) arrow(plot, row.point, row.fields[field], fieldColors[field], scale);
+    for (const {point, fields} of arrows) {
+      for (const field of fieldNames) {
+        arrow(plot, point, panelVector(fields, field, panel), fieldColors[field], scale, cap);
+      }
     }
     if (chosen.id !== null) {
       if (state.trails && frame > 0) {
         ctx.strokeStyle = '#245995';
         ctx.lineWidth = 2.5;
+        ctx.lineCap = ctx.lineJoin = 'round';
         ctx.beginPath();
         tracePath(plot, values, frame, chosen.id);
         ctx.stroke();

@@ -36,8 +36,7 @@ export function surface(canvas, bound, {square = false, hero = false, center = [
 export function samplingViews(trajectories, count, frames, priorStd = 1) {
   // Fit the central particle extents from both panels in a single square view.
   const axis = new Float32Array(count);
-  const priorBound = 3 * priorStd;
-  let maximum = 0;
+  const priorBound = 2 * priorStd;
   const auto = Array.from({length: frames}, (_, frame) => {
     const ranges = [0, 1].map(dimension => {
       let low = Infinity, high = -Infinity;
@@ -47,19 +46,18 @@ export function samplingViews(trajectories, count, frames, priorStd = 1) {
         axis.sort();
         low = Math.min(low, d3.quantileSorted(axis, 0.01));
         high = Math.max(high, d3.quantileSorted(axis, 0.99));
-        maximum = Math.max(maximum, -axis[0], axis[count - 1]);
       }
       return [low, high];
     });
-    // Begin with a centered three-standard-deviation viewport and ease into the fit.
+    // Ease from the centered prior viewport into the shared fit.
     const fit = Math.min(frame / 6, 1);
     const bound = Math.max(...ranges.map(([low, high]) => high - low), 0.02) * 0.59;
     return {
       center: ranges.map(([low, high]) => fit * (low + high) / 2),
-      bound: (1 - fit) * priorBound + fit * bound,
+      bound: (1 - fit) * priorBound + fit * Math.min(priorBound, bound),
     };
   });
-  return {auto, full: {center: [0, 0], bound: Math.max(priorBound, maximum * 1.04)}};
+  return {auto, full: {center: [0, 0], bound: priorBound}};
 }
 
 export function clip(plot) {
@@ -70,15 +68,23 @@ export function clip(plot) {
   ctx.clip();
 }
 
-export function grid(plot, labels = true) {
-  const {ctx, x, y, left, top, right, bottom, bound, hero, center} = plot;
+export function gridTicks(plot) {
+  const {left, right, unit, bound, hero, center} = plot;
   const [cx, cy] = center;
-  const xBound = (right - left) / (2 * plot.unit);
+  const xBound = (right - left) / (2 * unit);
+  return {
+    xs: d3.ticks(cx - xBound, cx + xBound, hero ? 18 : 6),
+    ys: d3.ticks(cy - bound, cy + bound, hero ? 15 : 6),
+  };
+}
+
+export function grid(plot, labels = true, {xs, ys} = gridTicks(plot)) {
+  const {ctx, x, y, left, top, right, bottom, hero} = plot;
   ctx.fillStyle = hero ? '#6e786a' : '#606d5e';
   ctx.font = '10px "DM Sans", sans-serif';
   ctx.textAlign = 'center';
   ctx.textBaseline = 'top';
-  for (const value of d3.ticks(cx - xBound, cx + xBound, hero ? 18 : 6)) {
+  for (const value of xs) {
     ctx.strokeStyle = value === 0 ? '#bfc6b8' : '#e5e8dd';
     ctx.beginPath();
     ctx.moveTo(x(value), top);
@@ -88,7 +94,7 @@ export function grid(plot, labels = true) {
   }
   ctx.textAlign = 'right';
   ctx.textBaseline = 'middle';
-  for (const value of d3.ticks(cy - bound, cy + bound, hero ? 15 : 5)) {
+  for (const value of ys) {
     ctx.strokeStyle = value === 0 ? '#bfc6b8' : '#e5e8dd';
     ctx.beginPath();
     ctx.moveTo(left, y(value));
@@ -157,11 +163,11 @@ export function drawTrees(plot, contours, meta, target, hero = false) {
   ctx.restore();
 }
 
-export function arrow(plot, point, v, color, scale) {
+export function arrow(plot, point, v, color, scale, cap) {
   const {ctx, x, y} = plot;
   const ax = x(point[0]), ay = y(point[1]);
   const length = Math.hypot(...v);
-  const pixels = Math.min(31, scale * length);
+  const pixels = Math.min(cap, scale * length);
   if (pixels < 1.3) return;
   const dx = v[0] * pixels / length, dy = -v[1] * pixels / length;
   const bx = ax + dx, by = ay + dy;
