@@ -50,7 +50,8 @@ def run(url, executable):
         expect(sampling.locator(".toolbar [data-overlay]")).to_have_count(0)
         expect(page.locator("#condition")).to_have_text("Nonzero residual detected")
         expect(sampling.locator("canvas")).to_have_count(1)
-        expect(sampling.get_by_text("1 score unit = 1 px", exact=True)).to_be_visible()
+        expect(sampling.locator("#field-view-caption")).to_have_text("Full grid · direction")
+        expect(sampling.locator("#sampling-plot-guide")).to_contain_text("Probe arrows use 1 score unit = 1 px.")
         guided = sampling.locator("#guided")
         bounds = guided.bounding_box()
         assert bounds["width"] > 700 and abs(bounds["width"] - bounds["height"]) < 1
@@ -105,9 +106,14 @@ def run(url, executable):
         page.evaluate("""() => {
           const canvas = document.querySelector('#guided');
           const ctx = canvas.getContext('2d');
-          const {beginPath, moveTo, lineTo, stroke} = ctx;
+          const {beginPath, moveTo, lineTo, stroke, strokeRect} = ctx;
           let start, end;
           window.plotStrokes = [];
+          window.fieldWindows = [];
+          ctx.strokeRect = function(...args) {
+            window.fieldWindows.push(args);
+            return strokeRect.apply(this, args);
+          };
           ctx.beginPath = function() { start = end = null; return beginPath.call(this); };
           ctx.moveTo = function(x, y) { start ??= [x, y]; return moveTo.call(this, x, y); };
           ctx.lineTo = function(x, y) { end ??= [x, y]; return lineTo.call(this, x, y); };
@@ -326,6 +332,31 @@ def run(url, executable):
             np.testing.assert_allclose(delta(zoomed, color), delta(stronger, color), atol=1e-9)
         choose(sampling, "Fit view")
         highlighted_fields()
+        readout = text("#probe-values")
+        page.evaluate("window.fieldWindows.length = 0")
+        choose(sampling, "Near particles")
+        expect(sampling.get_by_role("button", name="Near particles")).to_have_attribute("aria-pressed", "true")
+        expect(sampling.locator("#field-view-caption")).to_contain_text("Near particles")
+        expect(noise).to_have_value("28")
+        assert text("#probe-values") == readout
+        boxes = page.evaluate("window.fieldWindows.splice(0)")
+        assert 2 <= len(boxes) <= 5
+        vectors = page.evaluate("""window.plotStrokes.filter(({color, width, dashed}) =>
+          color === '#9865c4' && width < 2 && !dashed).map(({start, end}) => [start, end])""")
+        assert vectors
+        for start, end in vectors:
+            assert np.linalg.norm(np.subtract(end, start)) <= 17 + 1e-9
+            assert any(all(x <= a <= x + dx and y <= b <= y + dy for a, b in [start, end])
+                       for x, y, dx, dy in boxes)
+        assert highlighted_fields() == stronger
+        choose(sampling, "Final")
+        assert page.evaluate("window.fieldWindows.splice(0)") != boxes
+        noise.fill("28")
+        page.evaluate("window.fieldWindows.length = window.plotStrokes.length = 0")
+        choose(sampling, "Full grid")
+        assert not page.evaluate("window.fieldWindows.length")
+        expect(noise).to_have_value("28")
+        assert highlighted_fields() == stronger
         choose(sampling, "CFG flow")
         assert "#305f94" in highlighted_fields()
         choose(sampling, "Guidance")

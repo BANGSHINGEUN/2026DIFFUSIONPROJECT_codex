@@ -88,6 +88,47 @@ export function fieldGrid(view, pixels, zoom) {
   return {xs: axis(view.center[0]), ys: axis(view.center[1]), spacing};
 }
 
+export function particleFieldWindows({center, bound}, pixels, particles) {
+  const columns = pixels < 420 ? 4 : 5;
+  const tile = 2 * bound / columns;
+  const width = 0.9 * tile;
+  const [minX, minY] = center.map(value => value - bound);
+  const buckets = Array.from({length: columns ** 2}, () => ({count: 0, sumX: 0, sumY: 0}));
+  for (let i = 0; i < particles.length; i += 2) {
+    const x = particles[i], y = particles[i + 1];
+    const col = Math.floor((x - minX) / tile), row = Math.floor((y - minY) / tile);
+    if (col < 0 || col >= columns || row < 0 || row >= columns) continue;
+    const bucket = buckets[row * columns + col];
+    bucket.count++;
+    bucket.sumX += x;
+    bucket.sumY += y;
+  }
+  const samples = Math.max(2, Math.min(4, Math.floor(0.9 * pixels / (columns * 26))));
+  const spacing = width / samples;
+  const positions = start => Array.from({length: samples}, (_, i) => start + (i + 0.5) * spacing);
+  const startOfWindow = (mean, tileStart) =>
+    Math.max(tileStart, Math.min(tileStart + tile - width, mean - width / 2));
+  const ranked = buckets.map((bucket, index) => ({...bucket, index}))
+    .filter(bucket => bucket.count > 0).sort((a, b) => b.count - a.count);
+  const threshold = Math.max(1, 0.06 * (ranked[0]?.count ?? 0));
+  return ranked.filter(bucket => bucket.count >= threshold).slice(0, 5).map(({count, sumX, sumY, index}) => {
+    const left = startOfWindow(sumX / count, minX + (index % columns) * tile);
+    const bottom = startOfWindow(sumY / count, minY + Math.floor(index / columns) * tile);
+    return {left, bottom, width, xs: positions(left), ys: positions(bottom), spacing};
+  });
+}
+
+export function drawFieldWindows({ctx, x, y, unit}, windows) {
+  ctx.fillStyle = '#537f9620';
+  ctx.strokeStyle = '#628498a6';
+  ctx.lineWidth = 1;
+  for (const {left, bottom, width} of windows) {
+    const side = unit * width;
+    ctx.fillRect(x(left), y(bottom + width), side, side);
+    ctx.strokeRect(x(left), y(bottom + width), side, side);
+  }
+}
+
 export function drawFieldGrid(plot, {xs, ys}) {
   const {ctx, x, y, left, top, right, bottom} = plot;
   ctx.beginPath();

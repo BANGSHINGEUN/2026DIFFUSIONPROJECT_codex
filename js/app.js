@@ -1,7 +1,7 @@
 import {makeScoreQuery} from './math.js';
 import {makeDiversity} from './diversity.js';
-import {arrow, chart, cleanContours, clip, colorbar, drawFieldGrid, drawGaussianPrior, drawTrees, fieldColors, fieldGrid,
-  grid, gridTicks, heatmap, marker, number, samplingViews, surface} from './plots.js';
+import {arrow, chart, cleanContours, clip, colorbar, drawFieldGrid, drawFieldWindows, drawGaussianPrior, drawTrees,
+  fieldColors, fieldGrid, grid, gridTicks, heatmap, marker, number, particleFieldWindows, samplingViews, surface} from './plots.js';
 
 const $ = id => document.getElementById(id);
 const all = selector => [...document.querySelectorAll(selector)];
@@ -36,6 +36,7 @@ function binary(name, length) {
 const state = {
   target: 'A', w: 8, targetSigma: 0, step: 68, playing: false,
   overlays: new Set(['cfg']),
+  fieldView: 'full',
   sample: {id: null, point: null}, fpPoint: [0, 0], residual: 'normalized',
   trails: true, autoZoom: true, magnification: 1, region: null,
 };
@@ -44,6 +45,7 @@ const sampleCanvas = $('guided');
 const zoomBox = $('sampling-zoom-box');
 const strengthSliders = all('[data-strength]');
 const scoreFields = Object.keys(fieldColors);
+const scoreLabels = {unconditional: 'Unconditional', conditional: 'Conditional', guidance: 'Guidance', cfg: 'CFG'};
 const fpPlots = [];
 const plotsBySection = {
   sampling: [sampleCanvas],
@@ -173,6 +175,7 @@ async function loadSampling() {
   samplePlot = null;
   $('score-example').disabled = true;
   $('particle-heading').textContent = $('particle-description').textContent = '';
+  $('probe-values').replaceChildren();
   diversity?.setReady(false);
   status('sampling', `Loading target σ = ${spread} · class ${ready.target} · w = ${ready.w}…`, true);
   try {
@@ -231,13 +234,10 @@ function positions(values, frame, index) {
   return [values[start], values[start + 1]];
 }
 
-function gridScores(frame, sigma, {xs, ys}) {
-  const key = `${frame}:${state.autoZoom}:${xs.length}`;
+function gridScores(frame, sigma, pixels, points) {
+  const key = `${frame}:${state.fieldView}:${pixels}`;
   if (!scoreCache.has(key)) {
-    scoreCache.set(key, xs.flatMap(x => ys.map(y => {
-      const point = [x, y];
-      return {point, fields: query(point, sigma, state.target, state.w)};
-    })));
+    scoreCache.set(key, points.map(point => ({point, fields: query(point, sigma, state.target, state.w)})));
   }
   return scoreCache.get(key);
 }
@@ -252,14 +252,17 @@ function tracePath(plot, values, frame, particle) {
   }
 }
 
-function drawSamplingScores(plot, point, fields, names, highlight = false) {
+function probeScore(fields, name) {
+  return name === 'guidance' ? fields.guidance.map(value => state.w * value) : fields[name];
+}
+
+function drawProbeScores(plot, point, fields, names) {
   for (const name of names) {
     const guide = name === 'guidance';
-    const vector = guide ? fields.guidance.map(value => state.w * value) : fields[name];
-    arrow(plot, point, vector, fieldColors[name], {
+    arrow(plot, point, probeScore(fields, name), fieldColors[name], {
       offset: guide ? fields.unconditional : null,
       dash: guide ? [2, 1.5] : name === 'cfg' ? [3, 2] : null,
-      highlight,
+      highlight: true,
     });
   }
 }
@@ -274,14 +277,22 @@ function renderSampling() {
   const view = {center: baseView.center, bound: baseView.bound / state.magnification};
   const plot = surface(sampleCanvas, view.bound, {square: true, center: view.center});
   const {ctx, x, y} = plot;
-  const lattice = fieldGrid(view, plot.right - plot.left, sampleBounds.full.bound / view.bound);
-  plot.lattice = lattice;
+  const pixels = plot.right - plot.left;
+  const lattice = fieldGrid(view, pixels, sampleBounds.full.bound / view.bound);
+  const start = frame * manifest.particles * 2;
+  const particles = trajectory.subarray(start, start + 2 * manifest.particles);
+  const windows = state.fieldView === 'particles' ? particleFieldWindows(view, pixels, particles) : null;
+  const samplingGrids = windows ?? [lattice];
+  plot.fieldPoints = samplingGrids.flatMap(({xs, ys}) => xs.flatMap(x => ys.map(y => [x, y])));
   samplePlot = plot;
-  const arrows = gridScores(frame, effectiveSigma, lattice);
+  const arrows = gridScores(frame, effectiveSigma, pixels, plot.fieldPoints);
+  const length = Math.min(17, (windows ? 0.46 : 0.65) * (samplingGrids[0]?.spacing ?? lattice.spacing) * plot.unit);
+  const flowColor = fieldColors[state.w === 0 ? 'unconditional' : state.w === 1 ? 'conditional' : 'cfg'];
   const fieldsToDraw = scoreFields.filter(field => state.overlays.has(field));
-  drawFieldGrid(plot, lattice);
+  if (!windows) drawFieldGrid(plot, lattice);
   grid(plot, true, gridTicks(plot));
   drawTrees(plot, shapes, contourMeta, state.target);
+  if (windows) drawFieldWindows(plot, windows);
   if (frame === 0) drawGaussianPrior(plot, Math.sqrt(manifest.initialization.displayVariance));
   const {id, point} = state.sample;
   const location = id === null ? point : positions(trajectory, frame, id);
@@ -290,10 +301,9 @@ function renderSampling() {
 
   clip(plot);
   ctx.beginPath();
-  const start = frame * manifest.particles * 2;
   const radius = manifest.particles < 450 ? 1.6 : 1.22;
-  for (let p = 0; p < manifest.particles; p++) {
-    const px = x(trajectory[start + 2 * p]), py = y(trajectory[start + 2 * p + 1]);
+  for (let p = 0; p < particles.length; p += 2) {
+    const px = x(particles[p]), py = y(particles[p + 1]);
     ctx.moveTo(px + radius, py);
     ctx.arc(px, py, radius, 0, 2 * Math.PI);
   }
@@ -301,8 +311,12 @@ function renderSampling() {
   ctx.fill();
   ctx.globalAlpha = 0.68;
   for (const {point, fields} of arrows) {
-    if (highlight && point[0] === location[0] && point[1] === location[1]) selectedFields = fields;
-    else drawSamplingScores(plot, point, fields, fieldsToDraw);
+    if (highlight && point[0] === location[0] && point[1] === location[1]) {
+      selectedFields = fields;
+      if (fieldsToDraw.length) continue;
+    }
+    const norm = Math.hypot(...fields.cfg);
+    if (norm > 1e-8) arrow(plot, point, fields.cfg.map(value => length * value / norm), flowColor);
   }
   ctx.globalAlpha = 1;
   if (id !== null && state.trails && frame > 0) {
@@ -315,10 +329,16 @@ function renderSampling() {
   }
   marker(plot, location);
   const fields = selectedFields ?? query(location, effectiveSigma, state.target, state.w);
-  if (highlight) drawSamplingScores(plot, location, fields, fieldsToDraw, true);
+  if (highlight) drawProbeScores(plot, location, fields, fieldsToDraw);
   ctx.restore();
+  $('field-view-caption').textContent = windows ? windows.length ? `Near particles · ${windows.length} ${windows.length === 1 ? 'box' : 'boxes'}`
+    : 'No particles in view' : 'Full grid · direction';
   $('particle-heading').textContent = id === null ? 'Free probe' : `Particle ${id + 1}`;
-  $('particle-description').textContent = `· (x, y) = (${number(location[0])}, ${number(location[1])}) · w = ${state.w} · Flow score magnitude ${number(Math.hypot(...fields.cfg))}`;
+  $('particle-description').textContent = `· (x, y) = (${number(location[0])}, ${number(location[1])}) · w = ${state.w}`;
+  $('probe-values').innerHTML = fieldsToDraw.map(name => {
+    const norm = number(Math.hypot(...probeScore(fields, name)));
+    return `<li style="--probe-color:${fieldColors[name]}">${scoreLabels[name]} <strong>${norm}</strong></li>`;
+  }).join('');
 }
 
 function renderComparison(force = false) {
@@ -469,10 +489,15 @@ function pickSample(plot, [x, y]) {
     }
   }
   const point = plot.point(x, y);
-  const {xs, ys} = plot.lattice;
-  const anchor = [xs[closest(xs, point[0])], ys[closest(ys, point[1])]];
-  const distance = Math.hypot(plot.x(anchor[0]) - x, plot.y(anchor[1]) - y);
-  state.sample = distance <= 5 && distance <= minimum ? {id: null, point: anchor} : {id, point};
+  let anchor;
+  for (const sample of plot.fieldPoints) {
+    const distance = Math.hypot(plot.x(sample[0]) - x, plot.y(sample[1]) - y);
+    if (distance <= 5 && distance <= minimum) {
+      minimum = distance;
+      anchor = sample;
+    }
+  }
+  state.sample = anchor ? {id: null, point: anchor} : {id, point};
 }
 
 function connectSamplingPointer(canvas) {
@@ -568,6 +593,11 @@ function connect() {
     $('target-noise').append(button);
   }
   $('target-noise-control').hidden = Object.keys(targetProfiles).length === 0;
+  for (const button of all('[data-field-view]')) button.addEventListener('click', () => {
+    state.fieldView = button.dataset.fieldView;
+    pressed('[data-field-view]', state.fieldView, 'fieldView');
+    renderSampling();
+  });
   $('score-example').addEventListener('click', () => {
     setPlaying(false);
     const point = state.target === 'A' ? [0.15, -0.30] : [0.30, -0.15];
