@@ -83,11 +83,11 @@ def smooth_display(values):
 def tail_bound(classes, sigma, bound, target, w, log_z):
     """Upper bound using Gaussian union tails and p_c/p_u <= 2."""
     from scipy.special import ndtr
-    labels = (0, 1) if w == 0 else (target,)
+    labels = (0, 1) if w < 1 else (target,)
     tail = 0.0
     for label in labels:
         weights, means, cov = classes[label]
         sd = np.sqrt(np.diagonal(cov, axis1=1, axis2=2) + sigma**2)
         component_bound = np.sum(ndtr((-bound - means) / sd) + ndtr((means - bound) / sd), axis=1)
         tail += weights @ component_bound / len(labels)
-    return float(tail * np.exp(max(0, w - 1) * np.log(2) - log_z))
+    return float(tail * np.exp((w if w < 1 else w - 1) * np.log(2) - log_z))

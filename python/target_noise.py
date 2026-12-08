@@ -1,4 +1,4 @@
-"""Build the sampling presets for fixed extra noise in the endpoint distribution."""
+"""Build matched-particle guidance sweeps for six endpoint noise levels."""
 import argparse
 import gzip
 import json
@@ -7,9 +7,30 @@ from pathlib import Path
 import numpy as np
 
 from analysis import grid
-from dataset import trees
+from dataset import tree_geometry
+from diversity import clean_groups, summarize_profiles
 from engine import Mixture, solve
-from precompute import ROOT, binary, contour_levels, write_json
+from precompute import ROOT, TARGET_SIGMAS, binary, contour_levels, write_json
+
+WEIGHTS = np.arange(129) / 8
+
+
+def save_sweep(path, paths, *, scale=None, offset=None):
+    # Fixed-point coordinates, differenced first in time and then across weights.
+    # Arithmetic wraps modulo 2^16. Decoding sums in the opposite order.
+    if scale is None:
+        scale = float(np.max(np.abs(paths))) / 32767
+    codes = np.rint(paths / scale)
+    if offset is not None:
+        codes -= offset
+    if codes.min() < -32768 or codes.max() > 32767:
+        raise ValueError("Trajectory exceeds the signed 16-bit coordinate range")
+    encoded = codes.astype("<i2")
+    encoded[:, 1:] -= encoded[:, :-1]
+    encoded[1:] -= encoded[:-1]
+    with gzip.open(path, "wb", compresslevel=4) as stream:
+        stream.write(encoded.tobytes())
+    return scale
 
 
 def main():
@@ -24,13 +45,16 @@ def main():
     with gzip.open(data / initial_file, "rb") as stream:
         initial = np.frombuffer(stream.read(8 * count), dtype="<f4").reshape(count, 2).astype(float)
     sigmas = np.array(manifest["noise"])
-    frames = set(manifest["displayFrames"])
-    gmm = Mixture(trees(manifest["dataset"]["depth"]), args.threads)
+    frames = manifest["displayFrames"]
+    saved_frames = set(frames)
+    probe = int(np.argmin(abs(sigmas[frames] - 0.35)))
+    classes, names = tree_geometry(manifest["dataset"]["depth"])
+    gmm = Mixture(classes, args.threads)
     profiles = {}
     destination = data / "target-noise"
     destination.mkdir(exist_ok=True)
 
-    for spread in (0.02, 0.2):
+    for spread in TARGET_SIGMAS:
         key = str(spread)
         side, bound = 256, manifest["contours"]["bound"] + 5 * spread
         points, _ = grid(side, bound)
@@ -41,19 +65,28 @@ def main():
             values[values < thresholds[-1] * 1e-4] = 0
         binary(data / contour_file, density)
         profile = {"contours": {"file": contour_file, "side": side, "bound": bound, "levels": levels},
-                   "trajectories": {}}
+                   "weights": WEIGHTS.tolist(), "sweeps": {}}
+        stats = {"particles": count, "sigma": float(np.hypot(sigmas[frames[probe]], spread)), "classes": {}}
+        for target, letter in enumerate("AB"):
+            paths = np.empty((len(WEIGHTS), len(frames), count, 2), dtype="float32")
+            for index, w in enumerate(WEIGHTS):
+                for saved, (_, positions) in enumerate(solve(gmm, initial, sigmas, target, w, saved_frames,
+                                                             target_sigma=spread)):
+                    paths[index, saved] = positions
+                if index % 8 == 0:
+                    print(f"Target σ = {key}, {letter}, w = {w:g}", flush=True)
+            filename = f"target-noise/sweep-{key}-{letter}.i16.gz"
+            scale = save_sweep(data / filename, paths)
+            profile["sweeps"][letter] = {"file": filename, "scale": scale}
+            branches, components = clean_groups(classes, names, target)
+            group_model = Mixture(components, args.threads)
+            measured, origins = summarize_profiles(
+                gmm, group_model, target, WEIGHTS, lambda w: paths[WEIGHTS.searchsorted(w)], probe, stats["sigma"], spread)
+            stats["classes"][letter] = {"branches": branches, "profiles": measured, "referenceGroups": origins.tolist()}
+        profile["diversity"] = f"target-noise/diversity-{key}.json"
+        write_json(data / profile["diversity"], stats)
         profiles[key] = profile
-
-        for target, label in enumerate("AB"):
-            for w in manifest["presets"]:
-                tag = f"{label}-{w}"
-                filename = f"target-noise/trajectory-{key}-{tag}.f32.gz"
-                samples = [points for _, points in solve(gmm, initial, sigmas, target, w, frames,
-                                                        target_sigma=spread)]
-                binary(data / filename, samples)
-                profile["trajectories"][tag] = filename
-                print(f"Target σ = {key}, {tag}", flush=True)
-    write_json(destination / "profiles.json", profiles, pretty=True)
+    write_json(destination / "sweeps.json", profiles, pretty=True)
 
 
 if __name__ == "__main__":

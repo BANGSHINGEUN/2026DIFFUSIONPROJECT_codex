@@ -8,10 +8,10 @@
   <link rel="icon" href="./vendor/lab.png" type="image/png">
   <title>Classifier-Free Guidance · Diffusion Lab</title>
   <link rel="stylesheet" href="./vendor/katex/katex.min.css">
-  <link rel="stylesheet" href="./style.css">
+  <link rel="stylesheet" href="./style.css?v=23">
   <script defer src="./vendor/d3.min.js"></script>
   <script defer src="./vendor/katex/katex.min.js"></script>
-  <script type="module" src="./js/app.js"></script>
+  <script type="module" src="./js/app.js?v=23"></script>
 </head>
 <body>
   <header class="site-header">
@@ -32,7 +32,7 @@
         <div class="hero-copy">
           <p class="eyebrow"><span></span> An interactive visual essay</p>
           <h1>Classifier-Free<br><em>Guidance</em></h1>
-          <p class="hero-summary">Why do some branches disappear under strong guidance? Follow the same particles to see how stronger class preference can concentrate samples on a few branches.</p>
+          <p class="hero-summary">Why do some branches disappear under strong guidance? Follow the same particles as you change which parts of the tree satisfy the condition and increase guidance.</p>
           <div class="hero-links">
             <a class="primary" href="#diversity">Track diversity <span aria-hidden="true">↓</span></a>
             <a class="text-link" href="#sampling">Explore sampling <span aria-hidden="true">→</span></a>
@@ -53,17 +53,17 @@
       <section id="sampling" aria-labelledby="sampling-title">
         <div class="section-intro">
           <h2 id="sampling-title">How does CFG work?</h2>
-          <p>Follow a sample from a standard Gaussian with unit variance. Set <i>w</i> = 1 for conditional flow, or raise it to see how guidance moves particles toward different branches.</p>
+          <p>Compare both trees with Tree A, then follow a connected subtree or a single path to its tip. Across both trees, select branches by thickness or compare their centerlines and edges. Follow the same Gaussian starting points at each setting. Set <i>w</i> = 1 for conditional flow, or raise it to see how guidance moves particles toward different branches.</p>
         </div>
 
         <div class="explorer" id="sampling-explorer" aria-busy="true">
           <div class="toolbar">
-            <div class="scrub strength-control">
-              <div><label for="sampling-strength">Guidance strength <i>w</i></label><output for="sampling-strength">8</output></div>
-              <input id="sampling-strength" data-strength type="range" min="0" max="8" step="1" value="8" aria-label="Sampling guidance strength">
-              <div class="range-ends"><span>0</span><span>8</span></div>
+            <div class="strength-control scrub">
+              <div><label for="sampling-strength">Guidance strength <i>w</i></label><output id="sampling-weight" for="sampling-strength">8</output></div>
+              <input id="sampling-strength" data-control="strength" type="range" min="0" max="16" step="0.001" value="8">
+              <div class="range-ends"><span>0</span><span>16</span></div>
             </div>
-            <div class="control-field class-control"><span>Target class</span><div class="segments" data-control="class" aria-label="Sampling target class"></div></div>
+            <div class="control-field condition-control"><label for="sampling-condition">Tree condition</label><select id="sampling-condition" data-condition-select></select></div>
             <div class="control-field" id="target-noise-control" hidden><span id="target-noise-label">Target noise σ<sub>target</sub></span>
               <div class="segments" id="target-noise" role="group" aria-labelledby="target-noise-label"></div>
             </div>
@@ -72,8 +72,13 @@
               <div class="segments" role="group" aria-labelledby="field-view-label">
                 <button type="button" data-field-view="full" aria-pressed="true" aria-controls="guided">Full grid</button>
                 <button type="button" data-field-view="density" aria-pressed="false" aria-controls="guided">Density region</button>
+                <button type="button" data-field-view="probe" aria-pressed="false" aria-controls="guided">Selected point</button>
               </div>
             </div>
+          </div>
+          <div class="condition-preview">
+            <svg id="condition-preview" viewBox="0 0 100 84" role="img" aria-label="Selected condition on the full tree"></svg>
+            <div><strong id="condition-size"></strong><p id="condition-explanation"></p></div>
           </div>
           <div class="score-key">
             <div class="score-definitions" role="group" aria-label="Score fields">
@@ -92,7 +97,7 @@
             </div>
             <div class="score-rule">
               <span data-tex="\frac{dx}{dt}=-\tfrac12 s(x,t),\quad t\downarrow 0"></span>
-              <p>Enable all three scores to see the dashed line through their arrow tips at the selected point. For <i>w</i> &gt; 1, the CFG tip extends past the conditional tip.</p>
+              <p>A dashed line connects the tips wherever all three arrows are visible. For <i>w</i> &gt; 1, the CFG tip extends past the conditional tip.</p>
             </div>
           </div>
           <p class="load-status" id="sampling-status" role="status">Loading sampling data…</p>
@@ -104,32 +109,56 @@
             </div>
             <div class="scrub sampling-time">
               <div><label for="sampling-frame">Sampling time</label><output id="sampling-noise" for="sampling-frame"></output></div>
-              <input id="sampling-frame" type="range" min="0" max="64" value="32" aria-controls="guided">
+              <input id="sampling-frame" type="range" min="0" max="64" step="0.001" value="32" aria-controls="guided">
               <div class="range-ends"><span>Gaussian start</span><span>Target · t = 0</span></div>
             </div>
             <div class="view-controls">
-              <label><input type="checkbox" id="trails" checked> Selected trajectory</label>
-              <label><input type="checkbox" id="zoom" checked> Auto zoom</label>
+              <label><input type="checkbox" id="zoom" aria-describedby="auto-zoom-scale"> Auto zoom</label>
+              <span class="score-scale" id="auto-zoom-scale"></span>
             </div>
             <div class="scrub viewport-zoom">
               <div><label for="sampling-zoom">Zoom</label><output id="sampling-zoom-value" for="sampling-zoom">1×</output></div>
-              <input id="sampling-zoom" type="range" min="1" max="12" step="0.25" value="1" aria-controls="guided">
+              <input id="sampling-zoom" type="range" min="0.5" max="12" step="0.01" value="1" aria-controls="guided">
             </div>
             <button type="button" id="fit-sampling-view" aria-controls="guided">Fit view</button>
           </div>
-          <figure class="plot-card sampler-plot">
-            <figcaption>
-              <div><strong id="guided-title">CFG flow</strong><small id="guided-subtitle">Extrapolated score · Gaussian start</small></div>
-              <div class="sampler-figure-key"><span class="score-scale" id="field-view-caption">Full grid · raw scores</span><span class="value-tag accent" id="guided-label">w = 8</span></div>
-            </figcaption>
-            <div class="sampling-viewport">
-              <canvas id="guided" tabindex="0" aria-label="Selected score flow trajectories. Use left and right arrows to select a particle." aria-describedby="sampling-plot-guide"></canvas>
-              <div class="zoom-box" id="sampling-zoom-box" hidden aria-hidden="true"></div>
-            </div>
-          </figure>
+          <div class="sampling-figures">
+            <figure class="plot-card sampler-plot">
+              <figcaption>
+                <div><strong id="guided-title">CFG flow</strong><small id="guided-subtitle">Extrapolated score · Gaussian start</small><small id="score-tip-key" hidden></small></div>
+                <div class="sampler-figure-key"><span class="score-scale" id="field-view-caption">Full grid · 0.004 plot units per score unit</span><span class="value-tag accent" id="guided-label">w = 8</span></div>
+              </figcaption>
+              <div class="trajectory-tools" role="group" aria-label="Particle trajectories">
+                <button type="button" id="play-weight" aria-pressed="false" aria-controls="guided" disabled>▶ Play w</button>
+                <button type="button" id="all-trajectories" aria-pressed="false" aria-controls="guided" title="Show every particle’s path at the selected strength up to the current sampling time">All trajectories</button>
+                <label><input type="checkbox" id="trails" checked aria-controls="guided"> Selected particle paths</label>
+                <div class="path-legend" id="path-legend" aria-label="Paths by guidance strength" hidden></div>
+                <p class="path-probability" id="path-probability" hidden></p>
+              </div>
+              <div class="sweep-summary"><span id="sweep-readout"></span><span id="clean-geometry-key" hidden><span id="condition-area-label">Selected branch area</span><span>Outside condition</span></span><span id="cohort-key" hidden>Branch at w = 1</span></div>
+              <div class="sampling-viewport">
+                <canvas id="guided" tabindex="0" aria-label="Selected score flow trajectories. Use left and right arrows to select a particle." aria-describedby="sampling-plot-guide"></canvas>
+              </div>
+            </figure>
+            <aside class="score-detail" id="score-detail" aria-labelledby="detail-heading" hidden>
+              <h3 id="detail-heading">Scores at selected point</h3>
+              <p id="detail-position"></p>
+              <svg id="detail-vectors" viewBox="0 0 230 148" role="img" aria-labelledby="detail-heading detail-position detail-relation">
+                <path class="tip-line" fill="none" stroke="#637d92" stroke-width="1.5" stroke-dasharray="3 3"/>
+                <g class="vectors"></g><g class="tips"></g>
+                <circle class="origin" r="2.5" fill="#304c3d"/>
+                <path class="scale-bar" stroke="#68756a" stroke-width="1.5"/>
+                <text class="scale-label" x="56" y="144" font-size="10" fill="#586359"></text>
+              </svg>
+              <div class="detail-legend"><span>Unconditional</span><span>Conditional</span><span>CFG</span></div>
+              <p id="detail-relation"></p>
+            </aside>
+          </div>
           <div class="figure-note" id="sampling-plot-guide">
-            <span id="sampling-density-guide">Orange outlines show the target class density at the current noise level.</span>
-            Drag a box to zoom or click a point to probe its score. All arrows use 1 score unit = 1 px. Density region refines the grid inside the orange outline as noise falls and hides arrows above the displayed length limit.
+            <span id="sampling-density-guide">Orange outlines show the density of the selected condition at the current noise level.</span>
+            Scroll over the plot to zoom around the pointer. Drag to pan. Click a particle to compare its paths. Play w holds sampling time fixed and shows all paths. For endpoint changes, choose Final. <span id="field-view-guide">Full grid keeps each arrow tip at the same plot coordinates as you zoom. The grid expands with the view and adds midpoints at 1.5×, 3×, 6× and 12× zoom.</span>
+            Particle positions are interpolated between saved times and solved guidance strengths.
+            <span id="all-trajectories-note" hidden></span>
             <button type="button" id="score-example" aria-controls="guided">Example point</button>
             <p class="probe-readout"><strong id="particle-heading"></strong> <span id="particle-description"></span></p>
             <ul class="probe-values" id="probe-values" aria-label="Score magnitudes at the selected point"></ul>
@@ -137,30 +166,44 @@
         </div>
 
         <div class="method sampling-method" id="method">
-          <div><h3>What guidance changes</h3><p>At <i>w</i> = 1 the flow uses the exact conditional score. To recover the true conditional distribution, the continuous-time flow must start from the matching noisy class density. Here the common Gaussian start isolates the effect of changing the score. At <i>w</i> = 0 the score is unconditional. Above 1, CFG extrapolates the score and can redistribute samples.</p></div>
+          <div><h3>What guidance changes</h3><p>At <i>w</i> = 1 the flow uses the conditional score. To recover the true conditional distribution, the continuous-time flow must start from the matching noisy class density. Here the common Gaussian start isolates the effect of changing the score. At <i>w</i> = 0 the score is unconditional. Above 1, CFG extrapolates the score and can redistribute samples.</p></div>
         </div>
       </section>
 
       <section id="diversity" aria-labelledby="diversity-title">
         <div class="section-intro">
           <h2 id="diversity-title">Why can guidance reduce diversity?</h2>
-          <p>Extra guidance pushes particles toward higher probability of the target class. At a fixed noise level, the tilt weights the conditional density by p(c | x<sub>t</sub>)<sup>w−1</sup>. During sampling, particles that would reach different branches can end up together.</p>
+          <p>At the same position and time, raising <i>w</i> above 1 adds <span data-tex="(w-1)\nabla_x\log p_t(c\mid x)"></span> to the conditional score. Branches where the condition is harder to distinguish from the rest of the tree can lose particles as guidance grows. Compare conditions at w = 1, then read across each row to see what stronger guidance adds.</p>
         </div>
         <div class="explorer">
           <div class="toolbar">
-            <div class="scrub strength-control">
-              <div><label for="diversity-strength">Guidance strength <i>w</i></label><output for="diversity-strength">8</output></div>
-              <input id="diversity-strength" data-strength type="range" min="0" max="8" step="1" value="8" aria-label="Diversity guidance strength">
-              <div class="range-ends"><span>0</span><span>8</span></div>
+            <div class="strength-control scrub">
+              <div><label for="diversity-strength">Guidance strength <i>w</i></label><output id="diversity-weight" for="diversity-strength">8</output></div>
+              <input id="diversity-strength" data-control="strength" type="range" min="0" max="16" step="0.001" value="8">
+              <div class="range-ends"><span>0</span><span>16</span></div>
+              <small id="diversity-measurement" class="measurement">Branch counts at w = 8</small>
             </div>
-            <div class="control-field class-control"><span>Target class</span><div class="segments" data-control="class" aria-label="Diversity target class"></div></div>
+            <div class="control-field condition-control"><label for="diversity-condition">Tree condition</label><select id="diversity-condition" data-condition-select></select></div>
           </div>
           <p class="load-status" id="diversity-status" role="status">Loading branch statistics…</p>
           <div class="diversity-content" hidden>
+            <div class="condition-comparison">
+              <h3>How much does each condition concentrate the same particles?</h3>
+              <p id="condition-compare-weight"></p>
+              <table><thead><tr><th scope="col">Tree condition</th><th scope="col">Effective groups</th><th scope="col">Endpoint radius</th></tr></thead><tbody id="condition-rows"></tbody></table>
+              <p>Each row uses all 1,200 endpoints at the same measured strength. The effective group count measures how evenly they occupy the same <span id="comparison-groups">14</span> regions across both trees. Hollow dots mark w = 1 and filled dots mark the comparison strength. Radius is their root-mean-square distance from their center in plot units. Select a row to inspect that condition.</p>
+              <a class="text-link" href="#sampling">Follow its particles ↑</a>
+            </div>
             <dl class="diversity-metrics">
-              <div><dt id="diversity-probe-label">Target-class probability during sampling</dt><dd id="diversity-probability"></dd><small>Mean model posterior in each particle set</small></div>
-              <div><dt>Effective branches at the endpoint</dt><dd id="diversity-effective"></dd><small id="diversity-effective-note"></small></div>
+              <div><dt id="diversity-probe-label">Condition probability during sampling</dt><dd id="diversity-probability"></dd><small>Mean model posterior in each particle set</small></div>
+              <div><dt id="diversity-effective-label">Effective groups within this condition</dt><dd id="diversity-effective"></dd><small id="diversity-effective-note"></small></div>
             </dl>
+            <div class="condition-outcomes" id="condition-outcomes" hidden>
+              <h3>Where did the same particles land?</h3>
+              <p id="condition-outcome-baseline"></p><p id="condition-outcome-current"></p>
+              <div id="condition-outcome-chart" class="chart" role="group"></div>
+              <small id="condition-outcome-note"></small>
+            </div>
             <div class="diversity-detail">
               <figure class="branch-figure">
                 <svg id="branch-map" viewBox="0 0 256 245" role="img" aria-label="Target tree with the selected branch group highlighted"></svg>
@@ -194,12 +237,12 @@
         <div class="equation-strip" data-tex="\tilde p_t(x)=\frac{p_t(x\mid c)^w p_t(x)^{1-w}}{Z_t},\qquad q_t^{\rm CFG}=(\Phi^w_{T\to t})_\#\tilde p_T"></div>
         <div class="explorer" id="distribution-explorer" aria-busy="true">
           <div class="toolbar">
-            <div class="scrub strength-control">
-              <div><label for="distribution-strength">Guidance strength <i>w</i></label><output for="distribution-strength">8</output></div>
-              <input id="distribution-strength" data-strength type="range" min="0" max="8" step="1" value="8" aria-label="Distribution guidance strength">
-              <div class="range-ends"><span>0</span><span>8</span></div>
+            <div class="strength-control scrub">
+              <div><label for="distribution-strength">Guidance strength <i>w</i></label><output id="distribution-weight" for="distribution-strength">8</output></div>
+              <input id="distribution-strength" data-control="strength" type="range" min="0" max="16" step="0.001" value="8">
+              <div class="range-ends"><span>0</span><span>16</span></div>
+              <small id="distribution-measurement" class="measurement">Maps at w = 8</small>
             </div>
-            <div class="control-field class-control"><span>Target class</span><div class="segments" data-control="class" aria-label="Distribution target class"></div></div>
             <div class="scrub compare-control"><div><label for="distribution-frame">Noise level</label><output id="distribution-noise" for="distribution-frame"></output></div>
               <input id="distribution-frame" type="range" min="0" max="32" value="16">
             </div>
@@ -235,12 +278,12 @@
         </details>
         <div class="explorer" id="consistency-explorer" aria-busy="true">
           <div class="toolbar">
-            <div class="scrub strength-control">
-              <div><label for="consistency-strength">Guidance strength <i>w</i></label><output for="consistency-strength">8</output></div>
-              <input id="consistency-strength" data-strength type="range" min="0" max="8" step="1" value="8" aria-label="Consistency guidance strength">
-              <div class="range-ends"><span>0</span><span>8</span></div>
+            <div class="strength-control scrub">
+              <div><label for="consistency-strength">Guidance strength <i>w</i></label><output id="consistency-weight" for="consistency-strength">8</output></div>
+              <input id="consistency-strength" data-control="strength" type="range" min="0" max="16" step="0.001" value="8">
+              <div class="range-ends"><span>0</span><span>16</span></div>
+              <small id="consistency-measurement" class="measurement">Maps at w = 8</small>
             </div>
-            <div class="control-field class-control"><span>Target class</span><div class="segments" data-control="class" aria-label="Consistency target class"></div></div>
             <div class="scrub compare-control"><div><label for="consistency-frame">Noise level</label><output id="consistency-noise" for="consistency-frame"></output></div>
               <input id="consistency-frame" type="range" min="0" max="32" value="16">
             </div>
@@ -274,7 +317,7 @@
   </main>
   <footer id="references">
     <div class="shell footer-inner">
-      <div><a class="brand" href="#top"><span class="brand-mark" aria-hidden="true">✳︎</span> Diffusion Lab</a><p>Exact Gaussian-mixture scores and CPU-only Heun integration.</p></div>
+      <div><a class="brand" href="#top"><span class="brand-mark" aria-hidden="true">✳︎</span> Diffusion Lab</a><p>Gaussian-mixture scores and Heun integration.</p></div>
       <div><h2>References &amp; implementation</h2><a href="https://arxiv.org/abs/2406.02507">Karras et al. · Autoguidance</a><a href="https://arxiv.org/abs/2207.12598">Ho &amp; Salimans · Classifier-Free Guidance</a><a href="./README.md">Methods, validation and reproduction</a><a href="./NOTICE.md">Dataset attribution and license</a></div>
     </div>
   </footer>

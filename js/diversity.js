@@ -1,15 +1,16 @@
-import {chart, number} from './plots.js';
+import {conditionMeasure, selectedShare} from './conditions.js?v=23';
+import {chart, number} from './plots.js?v=23';
 
 const d3 = globalThis.d3;
 const percent = d3.format('.1%');
 const effective = value => value === null ? '—' : value.toFixed(2);
 
-export function makeDiversity(root, data, selectWeight, traceParticle) {
+export function makeDiversity(root, selectWeight, traceParticle) {
   const el = id => root.querySelector('#' + id);
   const rowContainer = el('branch-rows');
   const trace = el('trace-branch');
-  let branches, profiles, target, weight, branch, example, ready;
-  let pinnedBranch = null;
+  let data, presets, branches, profiles, target, weight, branch, example, ready;
+  let pinnedBranch = null, targetGroups, title, eventInfo;
 
   function drawBranchMap() {
     const svg = d3.select(el('branch-map'));
@@ -28,9 +29,9 @@ export function makeDiversity(root, data, selectWeight, traceParticle) {
         .attr('stroke', selected ? '#27684d' : '#b2bdad').attr('stroke-width', selected ? 3 : 1.6);
     });
     const name = branches[branch].label;
-    const inTarget = branch < branches.length - 1;
-    el('branch-caption').textContent = inTarget ? `Class ${target} · ${name}` : `Class ${target} tree · ${name} lies outside it`;
-    svg.attr('aria-label', inTarget ? `${name} highlighted on the Class ${target} tree` : `Class ${target} tree`);
+    const inTarget = branch < targetGroups;
+    el('branch-caption').textContent = `${title} · ${name}`;
+    svg.attr('aria-label', inTarget ? `${name} highlighted on ${title}` : title);
   }
 
   function describeBranch() {
@@ -45,7 +46,7 @@ export function makeDiversity(root, data, selectWeight, traceParticle) {
       const destinations = moves.map((count, i) => i === branch ? 0 : count);
       const destination = destinations.indexOf(Math.max(...destinations));
       report.textContent = `With w = ${weight}, ${left} of the ${total} particles that ended in ${name} at w = 1 land elsewhere. The most common destination is ${branches[destination].label} (${moves[destination]} particles).`;
-      example = current.examples[branch][destination];
+      example = {id: current.examples[branch][destination], from: name, to: branches[destination].label};
     } else {
       report.textContent = total
         ? `All ${total} reference particles in ${name} land in the same group at w = ${weight}.`
@@ -62,18 +63,30 @@ export function makeDiversity(root, data, selectWeight, traceParticle) {
 
   function drawTrend() {
     if (!profiles) return;
-    const values = Object.values(profiles).map(profile => profile.effective);
+    const values = presets.map(w => profiles[w].effective);
     const peak = d3.max(values);
     const last = values.at(-1);
-    const peakW = values.indexOf(peak);
+    const peakW = presets[values.indexOf(peak)];
     const summary = el('diversity-trend-summary');
-    summary.textContent = peak === undefined ? 'Effective diversity requires target-class endpoints.'
-      : last !== null && peakW !== values.length - 1 && peak > last
-        ? `Class ${target} peaks at ${effective(peak)} effective branches at w = ${peakW}, then falls to ${effective(last)} at the strongest setting.`
-        : `The highest observed diversity for Class ${target} is ${effective(peak)} effective branches at w = ${peakW}.`;
-    chart(el('diversity-chart'), [{label: `Class ${target}`, values, selected: true}],
-      weight, 'effective branches', selectWeight,
-      {ticks: values.map((_, i) => i), format: String, title: 'Guidance strength w'});
+    summary.textContent = peak === undefined ? 'No endpoints were assigned to the condition at these settings.'
+      : target === 'all' ? `The whole tree has ${effective(peak)} effective groups at every w. Its condition probability is always 1, so the guidance term vanishes.`
+      : targetGroups === 1 ? 'This condition contains one segment. Compare endpoint radius above to see how far particles spread along and around it.'
+      : last !== null && peakW !== presets.at(-1) && peak > last
+        ? `${title} peaks at ${effective(peak)} effective branches at w = ${peakW}, then falls to ${effective(last)} at the strongest setting.`
+        : `The highest observed diversity for ${title} is ${effective(peak)} effective branches at w = ${peakW}.`;
+    const axis = {positions: presets, ticks: [0, 1, 2, 4, 8, 12, 16].filter(w => w <= presets.at(-1)), format: String, title: 'Guidance strength w'};
+    const select = i => selectWeight(presets[i]);
+    chart(el('diversity-chart'), [{label: title, values, selected: true}],
+      presets.indexOf(weight), 'effective branches', select, axis);
+    if (!eventInfo.family) return;
+    const band = eventInfo.family === 'band';
+    const unit = band ? 'branch widths' : '% of all endpoints';
+    const series = [{label: band ? 'Offset from centerline' : 'Endpoints on selected segments', selected: true,
+      values: presets.map(w => band ? profiles[w].transverse : selectedShare(profiles[w], data.particles, targetGroups))}];
+    const plot = el('condition-outcome-chart');
+    plot.setAttribute('aria-label', series.map(s => s.label).join(', ') + ' by guidance strength');
+    chart(plot, series, presets.indexOf(weight), unit, select,
+      band ? axis : {...axis, yMax: 100, formatY: value => value + '%'});
   }
 
   rowContainer.addEventListener('click', event => {
@@ -87,21 +100,38 @@ export function makeDiversity(root, data, selectWeight, traceParticle) {
   });
 
   return {
-    update(letter, w) {
-      ({branches, profiles} = data.classes[letter]);
-      target = letter;
+    update(nextData, weights, id, w, spread, event) {
+      if (nextData === data && id === target && w === weight) return;
+      data = nextData;
+      presets = weights;
+      ({branches, profiles} = data.classes[id]);
+      targetGroups = data.classes[id].targetGroups ?? branches.length - 1;
+      if (target !== id) pinnedBranch = null;
+      target = id;
+      title = event.title;
+      eventInfo = event;
       weight = w;
-      ready = false;
       const baseline = profiles[1], current = profiles[weight];
       const changes = current.counts.map((n, i) => n - baseline.counts[i]);
-      const targetChanges = changes.slice(0, -1);
+      const targetChanges = changes.slice(0, targetGroups);
       branch = pinnedBranch ?? targetChanges.indexOf(Math.min(...targetChanges));
       el('branch-guided-weight').textContent = `w = ${w}`;
-      el('diversity-probe-label').textContent = `Target-class probability at σ = ${number(data.sigma)}`;
+      el('diversity-probe-label').textContent = `Condition probability at effective σ = ${number(data.sigma)}`;
       el('diversity-probability').textContent = `${percent(baseline.probability)} → ${percent(current.probability)}`;
       el('diversity-effective').textContent = `${effective(baseline.effective)} → ${effective(current.effective)}`;
-      el('diversity-effective-note').textContent = `Target-class endings only · 1 if all mass is in one group · ${branches.length - 1} if evenly spread`;
-      el('diversity-method').textContent = `Shares use ${data.particles.toLocaleString()} paired endpoints and the highest weighted clean-density group at each endpoint. Left and right refer to turns along the tree. Effective count is exp(Shannon entropy) of target branch shares.`;
+      const band = event.family === 'band';
+      el('diversity-effective-label').textContent = band ? 'Effective groups across both trees' : 'Effective groups within this condition';
+      const measure = el('condition-outcomes');
+      measure.hidden = !event.family;
+      if (!measure.hidden) {
+        el('condition-outcome-baseline').textContent = 'w = 1 · ' + conditionMeasure(event, baseline, data.particles, targetGroups);
+        el('condition-outcome-current').textContent = `w = ${weight} · ` + conditionMeasure(event, current, data.particles, targetGroups);
+        el('condition-outcome-note').textContent = event.family === 'band'
+          ? 'For every endpoint, offset measures perpendicular distance to the nearest segment of either tree, in units of that segment’s transverse standard deviation.'
+          : 'Each percentage uses all endpoints. Outside pools the remaining branches into one group.';
+      }
+      el('diversity-effective-note').textContent = `${band ? 'All endpoints' : 'Within the condition'} · ${targetGroups} available ${targetGroups === 1 ? 'group' : 'groups'}`;
+      el('diversity-method').textContent = `At target σ = ${spread} and measured w = ${w}, shares use ${data.particles.toLocaleString()} paired endpoints and the highest prior-weighted group density. ${band ? 'The effective count uses all branch groups across both trees.' : 'The within-condition count uses only endpoints assigned to its groups.'} Left and right refer to turns along the tree. Effective count is exp(Shannon entropy) of the included branch shares.`;
       rowContainer.innerHTML = branches.map(({label}, i) => {
         const delta = changes[i] / data.particles * 100;
         const cell = (count, kind) => `<td class="branch-share ${kind}"><div class="branch-bar" style="--share:${count / data.particles * 100}%"><span>${percent(count / data.particles)}</span></div></td>`;

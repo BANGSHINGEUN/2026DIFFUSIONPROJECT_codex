@@ -15,7 +15,8 @@ from diversity import export_diversity
 from engine import Mixture, RHO, SIGMA_MAX, SIGMA_MIN, schedule, solve
 
 ROOT = Path(__file__).resolve().parents[1]
-PRESETS = tuple(range(9))
+PRESETS = (0, 0.5, 1, 2, 4, 8, 16)
+TARGET_SIGMAS = (0.01, 0.02, 0.04, 0.08, 0.16, 0.32)
 DISPLAY_SEED = 291
 MATCH_SEED = 1729
 BASELINE_SEED = 6801
@@ -42,7 +43,8 @@ def sampling_contours(output, gmm, sigmas, tree_bound):
     frames = []
     length = 0
     with gzip.open(output / filename, "wb", compresslevel=4) as stream:
-        for sigma in sigmas:
+        max_effective = float(np.hypot(sigmas[0], max(TARGET_SIGMAS)))
+        for sigma in [*sigmas, max_effective]:
             if sigma == 0:
                 frames.append(None)  # The clean frame uses the existing tree grid.
                 continue
@@ -60,7 +62,8 @@ def sampling_contours(output, gmm, sigmas, tree_bound):
                 values[values < thresholds[-1] * 1e-4] = 0
                 stream.write(np.asarray(values, dtype="<f4").tobytes(order="C"))
             length += 2 * side**2
-    return {"file": filename, "length": length, "frames": frames}
+    ceiling = {**frames.pop(), "sigma": max_effective}
+    return {"file": filename, "length": length, "frames": frames, "ceiling": ceiling}
 
 
 def main():
@@ -106,9 +109,10 @@ def main():
         for w in PRESETS:
             tag = f"{letter}-{w}"
             cached = cache / f"run-{tag}.npz"
+            # Preserve existing integer seeds and reserve a distinct stream for the half-strength run.
+            matched_seed = MATCH_SEED + 101 * target + (50 if w == 0.5 else w)
             if not cached.exists():
                 stamp = time.perf_counter()
-                matched_seed = MATCH_SEED + 101 * target + w
                 matched, acceptance = gmm.matched(np.random.default_rng(matched_seed),
                                                   args.samples, sigmas[0], target, w)
                 display, stats = [], []
@@ -125,7 +129,7 @@ def main():
                 datasets[tag] = {
                     "trajectory": f"trajectory-{tag}.f32.gz", "density": f"density-{tag}.f32.gz",
                     "rejectionRate": 1 - float(run["acceptance"]),
-                    "matchedSeed": MATCH_SEED + 101 * target + w, "frames": [],
+                    "matchedSeed": matched_seed, "frames": [],
                 }
 
     # One grid evaluation serves all guidance strengths; store M once per class.

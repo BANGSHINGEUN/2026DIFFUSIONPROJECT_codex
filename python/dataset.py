@@ -43,6 +43,18 @@ def tree_geometry(depth=6):
     return result, branches
 
 
+def segment_geometry(joint):
+    """Recover endpoints, local axes and transverse SD from the eight component centers per segment."""
+    segments = joint[1].reshape(-1, 8, 2)
+    delta = (segments[:, -1] - segments[:, 0]) / 0.86
+    start = segments[:, 0] - 0.07 * delta
+    length = np.linalg.norm(delta, axis=1)
+    tangent = delta / length[:, None]
+    normal = np.column_stack((-tangent[:, 1], tangent[:, 0]))
+    width = np.sqrt(np.einsum("ki,kij,kj->k", normal, joint[2][::8], normal))
+    return start, length, tangent, normal, width
+
+
 def trees(depth=6):
     return tree_geometry(depth)[0]
 

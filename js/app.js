@@ -1,16 +1,29 @@
-import {makeScoreQuery} from './math.js';
-import {makeDiversity} from './diversity.js';
-import {arrow, chart, cleanContours, clip, colorbar, densityFieldMask, drawFieldGrid, drawGaussianPrior, drawTrees,
-  fieldColors, fieldGrid, grid, gridTicks, heatmap, marker, number, samplingDensityAt, samplingViews, surface} from './plots.js';
+import {conditionPaint, withSegmentFootprints} from './condition-geometry.js?v=23';
+import {conditionControls, conditionMeasure} from './conditions.js?v=23';
+import {unpackSweep} from './sweep.js?v=23';
+import {makeScoreQuery, unpackConditionModel} from './math.js?v=23';
+import {makeDiversity} from './diversity.js?v=23';
+import {arrow, autoSamplingView, chart, cleanContours, clip, connectScoreTips, colorbar, densityOutlineTest, densityFieldMask, drawFieldGrid, drawTrees,
+  fieldColors, fieldGrid, grid, heatmap, marker, number, samplingDensityAt, scoreHead, surface} from './plots.js?v=23';
 
 const $ = id => document.getElementById(id);
 const all = selector => [...document.querySelectorAll(selector)];
 const dataURL = name => new URL('../data/' + name, import.meta.url);
 const cache = new Map();
 
-async function request(name, {optional = false} = {}) {
-  const result = await fetch(dataURL(name));
-  if (optional && result.status === 404) return null;
+async function request(name) {
+  // Generated assets and their metadata share stable URLs across data revisions.
+  const url = dataURL(name);
+  const options = {cache: 'no-cache'};
+  let result;
+  try {
+    result = await fetch(url, options);
+  } catch (error) {
+    if (!(error instanceof TypeError)) throw error;
+    // A local static server can drop a connection during a burst of trajectory requests.
+    await new Promise(resolve => setTimeout(resolve, 200));
+    result = await fetch(url, options);
+  }
   if (!result.ok) throw new Error(`${name} · HTTP ${result.status}`);
   return result;
 }
@@ -34,17 +47,26 @@ function binary(name, length) {
 }
 
 const state = {
-  target: 'A', w: 8, targetSigma: 0, step: 68, playing: false,
+  target: 'A', condition: 'A', w: 8, targetSigma: 0.01, step: 68, playing: false,
   overlays: new Set(['cfg']),
   fieldView: 'full',
   sample: {id: null, point: null}, fpPoint: [0, 0], residual: 'normalized',
-  trails: true, autoZoom: true, magnification: 1, region: null,
+  trails: true, allTrajectories: false, autoZoom: false, magnification: 1, region: null,
 };
 
 const sampleCanvas = $('guided');
-const zoomBox = $('sampling-zoom-box');
-const strengthSliders = all('[data-strength]');
+const cohortColors = {Trunk: '#ac5039', Left: '#267b9a', Right: '#638241', Other: '#817c8c', Root: '#ac5039', 'Path interior': '#267b9a', Tip: '#638241'};
+const activeStyle = {color: '#193f53', dash: []};
+const pathStyles = {
+  0: {color: '#79534a', dash: [3, 3]}, 0.5: {color: '#aa741d', dash: []},
+  1: {color: '#287052', dash: [5, 4]}, 2: {color: '#107d88', dash: []},
+  4: {color: '#8156a1', dash: []}, 8: {color: '#245995', dash: []}, 16: {color: '#923b66', dash: []},
+};
 const scoreFields = Object.keys(fieldColors);
+const maskLagFrames = 3;
+const msPerSavedFrame = 80;
+const msPerGuidanceUnit = 880;
+const fullGridUnitsPerScore = 0.004;
 const scoreLabels = {unconditional: 'Unconditional', conditional: 'Conditional', cfg: 'CFG'};
 const fpPlots = [];
 const plotsBySection = {
@@ -52,14 +74,43 @@ const plotsBySection = {
   distribution: [$('tilt'), $('actual'), $('difference')],
   consistency: [$('magnitude'), $('residual')],
 };
-let manifest, targetProfiles, query, trees, selection, diversity, pending = 0, samplingTicket = 0, activePlotFrame = -1;
-let samplingDensityFrames;
+let manifest, targetProfiles, query, trees, selection, comparison, diversity, pending = 0, samplingTicket = 0, activePlotFrame = -1;
+let samplingDensityFrames, conditions, conditionUI;
 const targetDensities = new Map();
 const samplingContourCache = new Map();
 let compareRequested = false;
 const scoreCache = new Map();
-let resizeRequest, playbackRequest, sampleBounds, samplePlot;
-let regionDrag;
+let resizeRequest, playbackRequest, fullSamplingView, samplePlot;
+let regionDrag, sweepRequest;
+const sweepCache = new Map();
+const branchData = new Map();
+const spatialModels = new Map();
+
+async function loadConditionModel(event) {
+  if (!event.model) return;
+  const {file, counts} = event.model;
+  if (spatialModels.has(file + '/0')) return;
+  const values = await binary(file, 6 * d3.sum(counts));
+  unpackConditionModel(spatialModels, event.model, values);
+}
+
+function conditionProfile() {
+  return conditions.events[state.condition].profiles?.[state.targetSigma] ?? targetProfiles[state.targetSigma];
+}
+
+function chooseCondition(id) {
+  if (state.condition === id && selection) return;
+  setPlaying(false);
+  state.condition = id;
+  const url = new URL(location.href);
+  if (url.searchParams.has('condition')) {
+    url.searchParams.set('condition', id);
+    history.replaceState(null, '', url);
+  }
+  conditionUI.select(id);
+  refreshComparison();
+  loadSampling();
+}
 
 function tag(w = state.w) {
   return state.target + '-' + w;
@@ -69,6 +120,18 @@ function closest(frames, step) {
   let i = 0;
   while (i + 1 < frames.length && Math.abs(frames[i + 1] - step) < Math.abs(frames[i] - step)) i++;
   return i;
+}
+
+// Map the continuous playhead onto the saved solver schedule in either direction.
+function valueAt(values, index) {
+  const lo = Math.floor(index), fraction = index - lo;
+  return fraction ? values[lo] + fraction * (values[lo + 1] - values[lo]) : values[lo];
+}
+
+function samplingFrame() {
+  const frames = manifest.displayFrames;
+  const lo = d3.bisectRight(frames, state.step) - 1;
+  return lo === frames.length - 1 ? lo : lo + (state.step - frames[lo]) / (frames[lo + 1] - frames[lo]);
 }
 
 function nearestNoiseStep(sigma) {
@@ -86,24 +149,44 @@ function status(section, message, busy) {
 }
 
 function updateControls() {
-  syncStrength(state.w);
-  pressed('[data-class]', state.target, 'class');
+  const measurements = conditionProfile().weights;
+  const branchW = measurements[closest(measurements, state.w)];
+  const diagnosticIndex = closest(manifest.presets, state.w);
+  for (const name of ['sampling', 'diversity', 'distribution', 'consistency']) {
+    $(name + '-strength').value = state.w;
+    $(name + '-strength').setAttribute('aria-valuetext', 'w = ' + state.w);
+    $(name + '-weight').value = state.w;
+    if (name === 'diversity') {
+      $('diversity-measurement').textContent = `Branch counts at w = ${branchW} · target σ = ${state.targetSigma}`;
+    } else if (name !== 'sampling') {
+      $(name + '-measurement').textContent = `Nearest measured w = ${manifest.presets[diagnosticIndex]} · target σ = 0 · Tree ${state.target} (all branches)`;
+    }
+  }
   $('guided-label').textContent = `w = ${state.w}`;
   $('guided-title').textContent = state.w === 0 ? 'Unconditional flow'
     : state.w === 1 ? 'Conditional flow' : 'CFG flow';
-  $('guided-subtitle').textContent = state.w === 1 ? 'Exact conditional score · Gaussian start'
-    : state.w === 0 ? 'Unconditional score · Gaussian start' : 'Extrapolated score · Gaussian start';
-  const i = closest(manifest.displayFrames, state.step);
+  $('guided-subtitle').textContent = state.w === 1 ? (conditions.events[state.condition].model ? 'Conditional score · Gaussian start' : 'Exact conditional score · Gaussian start')
+    : state.w === 0 ? 'Unconditional score · Gaussian start' : state.w < 1 ? 'Interpolated score · Gaussian start' : 'Extrapolated score · Gaussian start';
+  const i = samplingFrame();
   const j = closest(manifest.comparisonFrames, state.step);
   $('sampling-frame').value = i;
-  const saved = manifest.displayFrames[i];
-  const sigma = manifest.noise[saved], time = number(sigma ** 2);
+  const saved = number(state.step);
+  const sigma = valueAt(manifest.noise, state.step), time = number(sigma ** 2);
   $('sampling-frame').setAttribute('aria-valuetext', `Time ${time}, sampling step ${saved} of ${manifest.solver.steps}`);
   $('sampling-noise').value = `t = ${time} · step ${saved}/${manifest.solver.steps}`;
-  $('sampling-density-guide').textContent = i === 0
-    ? 'The dots start as a standard Gaussian. The 1σ circle has radius 1. Orange outlines show the noisy target class density.'
-    : sigma === 0 ? 'Orange outlines show the target class density at the chosen target noise.'
-      : 'Orange outlines show the target class density at the current noise level.';
+  const event = conditions.events[state.condition];
+  $('clean-geometry-key').hidden = !event.family;
+  const area = event.family === 'band'
+    ? (event.positive ? 'Center band' : 'Outside the center band') : 'Selected branch area';
+  $('condition-area-label').textContent = area;
+  $('sampling-density-guide').textContent = event.family === 'band'
+    ? (event.positive ? 'Orange fills the central band inside the displayed contours of both trees.'
+      : 'Orange fills the displayed area of both trees from the central band out to the outer contour.')
+    : event.family ? 'Orange fills the selected branches across their full width. The shading includes the current conditional density and each selected segment’s clean 95% contour. The three contour levels enclose 95%, 80% and 50% of the current conditional density.'
+    : i === 0
+    ? 'All strengths share these Gaussian starting points. Orange outlines show the noisy density of the selected condition.'
+    : sigma === 0 ? 'Orange outlines show the density of the selected condition at the chosen target noise. Sampling ends here. The arrows show the endpoint scores.'
+      : 'Orange outlines show the density of the selected condition at the current noise level.';
   for (const name of ['distribution', 'consistency']) {
     $(name + '-frame').value = j;
     $(name + '-frame').setAttribute('aria-valuetext', 'Noise sigma ' + number(manifest.noise[manifest.comparisonFrames[j]]));
@@ -111,17 +194,62 @@ function updateControls() {
   }
 }
 
-function syncStrength(w) {
-  for (const slider of strengthSliders) {
-    slider.value = w;
-    slider.parentElement.querySelector('output').value = w;
-  }
+function showWeight() {
+  updateControls();
+  if (!selection?.samplePath) return;
+  const {byWeight, scratch, weights, stats} = selection;
+  selection.trajectory = byWeight.get(state.w) ?? selection.samplePath(state.w, scratch);
+  const measured = weights[closest(weights, state.w)];
+  const event = conditions.events[state.condition], profile = stats.classes[state.condition].profiles[measured];
+  const measure = conditionMeasure(event, profile, stats.particles, stats.classes[state.condition].targetGroups);
+  $('sweep-readout').textContent = `${event.title} · ${measure || (profile.effective?.toFixed(2) ?? '—') + ' effective groups within the condition'} at w = ${measured}`;
+  diversity.update(stats, weights, state.condition, measured, state.targetSigma, conditions.events[state.condition]);
+  conditionUI.compare(state.targetSigma, state.w);
+  renderSampling();
 }
 
 function selectWeight(w) {
-  if (state.playing) setPlaying(false);
+  stopSweep();
+  setPlaying(false);
   state.w = w;
-  return loadSelection();
+  showWeight();
+  refreshComparison();
+}
+
+function stopSweep() {
+  cancelAnimationFrame(sweepRequest);
+  sweepRequest = null;
+  $('play-weight').textContent = '▶ Play w';
+  $('play-weight').setAttribute('aria-pressed', 'false');
+}
+
+function toggleSweep() {
+  if (sweepRequest != null) {
+    stopSweep();
+    return;
+  }
+  if (!selection?.samplePath) return;
+  setPlaying(false);
+  setAllTrajectories(true);
+  if (state.autoZoom && samplePlot) {
+    state.autoZoom = $('zoom').checked = false;
+    state.region = {center: samplePlot.center, bound: fullSamplingView.bound};
+    setMagnification(fullSamplingView.bound / samplePlot.bound);
+  }
+  const maximum = selection.weights.at(-1);
+  const from = state.w >= maximum ? 0 : state.w;
+  const start = performance.now();
+  $('play-weight').textContent = 'Ⅱ Pause w';
+  $('play-weight').setAttribute('aria-pressed', 'true');
+  function tick(now) {
+    const w = Math.min(maximum, from + Math.max(0, now - start) / msPerGuidanceUnit);
+    state.w = Math.round(w * 1000) / 1000;
+    showWeight();
+    refreshComparison();
+    if (w < maximum) sweepRequest = requestAnimationFrame(tick);
+    else stopSweep();
+  }
+  tick(start);
 }
 
 function loadMaps(ready, ticket) {
@@ -139,21 +267,22 @@ function loadMaps(ready, ticket) {
       renderComparison(true);
     }).catch(error => {
       if (ticket !== pending) return;
+      ready.failed = true;
       for (const name of compareSections) {
         status(name, `Could not load data. Select the preset again to retry. ${error.message}`, false);
       }
     });
 }
 
-async function loadSelection() {
+function refreshComparison() {
+  const target = state.target, w = manifest.presets[closest(manifest.presets, state.w)];
+  if (comparison?.target === target && comparison.w === w && !comparison.failed) return;
   const ticket = ++pending;
-  const target = state.target, w = state.w;
-  const chosen = manifest.datasets[tag()];
-  const ready = {chosen, target, w};
+  const ready = {chosen: manifest.datasets[tag(w)], target, w};
+  comparison = ready;
   updateControls();
   activePlotFrame = -1;
-  selection = ready;
-  diversity?.update(target, w);
+
   fpPlots.length = 0;
   for (const name of ['distribution', 'consistency']) {
     for (const canvas of plotsBySection[name]) surface(canvas, 1);
@@ -161,122 +290,371 @@ async function loadSelection() {
   for (const id of ['js-chart', 'fp-chart', 'fp-values', 'fp-point', 'condition', 'baseline-note', 'tilt-color', 'actual-color',
     'difference-color', 'magnitude-color', 'residual-color']) $(id).replaceChildren();
   $('js-value').value = $('fp-value').value = '—';
-  await Promise.all([loadSampling(), compareRequested ? loadMaps(ready, ticket) : null]);
+  if (compareRequested) loadMaps(ready, ticket);
+}
+
+function sweepPaths(profile, target) {
+  const {file, scale, offset, weights = profile.weights} = profile.sweeps[target];
+  if (!sweepCache.has(file)) {
+    const pending = request(file).then(async response => {
+      const stream = response.body.pipeThrough(new DecompressionStream('gzip'));
+      return unpackSweep(await new Response(stream).arrayBuffer(), weights, manifest.displayFrames.length,
+        manifest.particles, scale, offset);
+    }).catch(error => {
+      if (sweepCache.get(file) === pending) sweepCache.delete(file);
+      throw error;
+    });
+    sweepCache.set(file, pending);
+    if (sweepCache.size > 2) sweepCache.delete(sweepCache.keys().next().value);
+  }
+  return sweepCache.get(file);
+}
+
+async function conditionDensityFrames(event, spread) {
+  if (event.contours) {
+    const {file, length, frames} = event.contours;
+    const values = await binary(file, length);
+    return frames.filter(meta => meta.sigma >= spread).map(meta => ({sigma: meta.sigma, meta, values}));
+  }
+  if (!samplingDensityFrames) {
+    const profile = manifest.samplingContours;
+    const values = await binary(profile.file, profile.length);
+    samplingDensityFrames = profile.frames.flatMap((meta, i) => meta
+      ? [{sigma: manifest.noise[manifest.displayFrames[i]], meta, values}] : []);
+    if (profile.ceiling) samplingDensityFrames.push({sigma: profile.ceiling.sigma, meta: profile.ceiling, values});
+    samplingDensityFrames.sort((a, b) => a.sigma - b.sigma);
+  }
+  const meta = targetProfiles[spread].contours;
+  if (!targetDensities.has(spread)) {
+    const values = await binary(meta.file, 2 * meta.side ** 2);
+    targetDensities.set(spread, {sigma: spread, meta, values});
+  }
+  return [targetDensities.get(spread), ...samplingDensityFrames.filter(frame => frame.sigma > spread)];
 }
 
 async function loadSampling() {
   const ticket = ++samplingTicket;
-  const ready = selection, spread = state.targetSigma;
-  const profile = targetProfiles[spread];
-  const trajectory = w => profile ? profile.trajectories[tag(w)] : manifest.datasets[tag(w)].trajectory;
-  const length = manifest.displayFrames.length * manifest.particles * 2;
-  const contourMeta = profile?.contours ?? manifest.contours;
+  stopSweep();
+  const target = state.condition, spread = state.targetSigma;
+  const event = conditions.events[target], profile = conditionProfile();
   pressed('[data-target-sigma]', spread, 'targetSigma');
   scoreCache.clear();
+  samplingContourCache.clear();
   clearRegionDrag();
-  ready.trajectory = null;
-  samplePlot = null;
-  $('score-example').disabled = true;
-  $('particle-heading').textContent = $('particle-description').textContent = '';
+  selection = samplePlot = null;
+  surface(sampleCanvas, 1);
+  $('score-detail').hidden = $('path-legend').hidden = $('path-probability').hidden = true;
+  $('score-example').disabled = $('play-weight').disabled = true;
+  $('particle-heading').textContent = $('particle-description').textContent = $('sweep-readout').textContent = '';
   $('probe-values').replaceChildren();
-  diversity?.setReady(false);
-  status('sampling', `Loading target σ = ${spread} · class ${ready.target} · w = ${ready.w}…`, true);
+  diversity.setReady(false);
+  $('diversity').querySelector('.diversity-content').hidden = true;
+  $('diversity-status').textContent = 'Loading branch statistics…';
+  updateControls();
+  status('sampling', `Loading trajectories · target σ = ${spread} · ${event.title}…`, true);
   try {
-    const [reference, unguided, guided, densities] = await Promise.all([
-      binary(trajectory(1), length), binary(trajectory(0), length), binary(trajectory(ready.w), length),
-      targetDensities.has(spread) ? null : binary(contourMeta.file, 2 * contourMeta.side ** 2)]);
+    const [samplePath, densityFrames, stats] = await Promise.all([
+      sweepPaths(profile, target),
+      conditionDensityFrames(event, spread),
+      branchData.get(profile.diversity) ?? request(profile.diversity).then(response => response.json()),
+      loadConditionModel(event),
+    ]);
     if (ticket !== samplingTicket) return;
-    if (densities) targetDensities.set(spread, {sigma: spread, meta: contourMeta, values: densities});
-    const densityFrames = spread ? [targetDensities.get(spread),
-      ...samplingDensityFrames.filter(frame => frame.sigma > spread)] : samplingDensityFrames;
-    Object.assign(ready, {trajectory: guided, densityFrames, spread});
-    sampleBounds = samplingViews([reference, unguided], manifest.particles, manifest.displayFrames.length,
-      Math.sqrt(manifest.initialization.displayVariance));
+    branchData.set(profile.diversity, stats);
+    const fixedPath = target === 'all' ? samplePath(0) : null;
+    const byWeight = new Map(manifest.presets.map(w => [w, fixedPath ?? samplePath(w)]));
+    const scratch = new Float32Array(manifest.displayFrames.length * manifest.particles * 2);
+    const summary = stats.classes[target];
+    if (target === 'all' && !summary.profiles[0]) {
+      summary.profiles = Object.fromEntries(profile.weights.map(w => [w, summary.profiles[1]]));
+    }
+    const cohorts = Object.fromEntries(Object.keys(cohortColors).map(label => [label, []]));
+    summary.referenceGroups.forEach((group, id) => {
+      const label = summary.branches[group].cohort ?? summary.branches[group].label.split(' ')[0];
+      cohorts[label].push(id);
+    });
+    const legend = $('cohort-key');
+    legend.replaceChildren('Branch at w = 1 ');
+    for (const [name, ids] of Object.entries(cohorts)) {
+      if (!ids.length) continue;
+      const swatch = document.createElement('span');
+      swatch.style.setProperty('--dot', cohortColors[name]);
+      swatch.textContent = name === 'Other' ? 'Outside' : name;
+      legend.append(swatch);
+    }
+    selection = {samplePath, scratch, framePoints: new Float32Array(2 * manifest.particles), byWeight, weights: profile.weights, densityFrames, spread, stats, cohorts, paint: conditionPaint(event, conditions.geometry), layer: 'A'};
     if (state.sample.id === null && state.sample.point === null) {
-      const {bound} = sampleBounds.auto[0];
+      const {bound} = fullSamplingView;
+      const reference = byWeight.get(1);
       const firstVisible = reference.subarray(0, 2 * manifest.particles).findIndex((x, i) =>
         i % 2 === 0 && Math.abs(x) < bound && Math.abs(reference[i + 1]) < bound);
       state.sample.id = Math.max(0, firstVisible / 2);
     }
     status('sampling', '', false);
-    $('score-example').disabled = false;
-    diversity?.setReady(true);
-    renderSampling();
+    $('score-example').disabled = $('play-weight').disabled = false;
+    $('diversity-status').textContent = '';
+    $('diversity').querySelector('.diversity-content').hidden = false;
+    diversity.setReady(true);
+    showWeight();
   } catch (error) {
     if (ticket !== samplingTicket) return;
+    $('diversity-status').textContent = 'Select the target noise again to retry.';
     status('sampling', `Could not load data. Select the target noise again to retry. ${error.message}`, false);
   }
 }
 
-function traceParticle(id) {
+function traceParticle({id, from, to}) {
   if (!selection?.trajectory) return;
-  setPlaying(false);
-  state.sample = {id, point: null};
+  const weights = selection.weights;
+  selectWeight(weights[closest(weights, state.w)]);
+  state.sample = {id, point: null, transition: {condition: state.condition, w: state.w, spread: state.targetSigma, from, to}};
   state.trails = $('trails').checked = true;
-  if (state.targetSigma) {
-    state.targetSigma = 0;
-    loadSampling();
-  }
+  setFieldView('probe');
+  fitSamplingView(pathView([...selection.byWeight.values(), selection.trajectory], id));
   setStep(manifest.displayFrames.at(-1));
   sampleCanvas.focus({preventScroll: true});
   sampleCanvas.scrollIntoView({block: 'center'});
 }
 
-async function loadDiversity() {
-  try {
-    const data = await (await request('diversity.json')).json();
-    diversity = makeDiversity($('diversity'), data, selectWeight, traceParticle);
-    diversity.update(state.target, state.w);
-    diversity.setReady(Boolean(selection?.trajectory));
-    $('diversity-status').textContent = '';
-  } catch (error) {
-    $('diversity-status').textContent = `Could not load branch statistics. ${error.message}`;
-  }
-}
-
 function positions(values, frame, index) {
-  const start = (frame * manifest.particles + index) * 2;
-  return [values[start], values[start + 1]];
+  const lo = Math.floor(frame), t = frame - lo;
+  const stride = manifest.particles * 2, start = lo * stride + index * 2;
+  const x = values[start], y = values[start + 1];
+  return t ? [x + t * (values[start + stride] - x), y + t * (values[start + stride + 1] - y)] : [x, y];
 }
 
-function gridScores(frame, sigma, pixels, points) {
-  const key = `${frame}:${state.fieldView}:${pixels}`;
+function particleRow(values, frame, scratch) {
+  const stride = scratch.length, lo = Math.floor(frame), start = lo * stride;
+  const t = frame - lo;
+  if (t === 0) return values.subarray(start, start + stride);
+  for (let i = 0; i < stride; i++) {
+    const a = values[start + i];
+    scratch[i] = a + t * (values[start + i + stride] - a);
+  }
+  return scratch;
+}
+
+function gridScores(frame, sigma, plot, density, lateDetail, scorePerCell, lattice) {
+  const pixels = plot.right - plot.left;
+  const key = [frame, state.fieldView, pixels, plot.center, plot.bound].join(':');
   if (!scoreCache.has(key)) {
-    scoreCache.set(key, points.map(point => ({point, fields: query(point, sigma, state.target, state.w)})));
+    const arrows = plot.fieldPoints.map(point => ({point, fields: query(point, sigma, state.condition, state.w)}));
+    if (density) {
+      for (const arrow of arrows) {
+        arrow.level = lattice.pointLevel?.(arrow.point) ?? 0;
+        arrow.opacity = lattice.pointLevel && arrow.level > lattice.level ? lattice.blend : 1;
+        const {guidance, logConditional} = arrow.fields;
+        // Within a dense branch, favor a readable local vector over a nearly stationary neighbor.
+        const legibility = Math.min(1, Math.hypot(...arrow.fields.conditional) / scorePerCell);
+        arrow.priority = Math.log1p(Math.hypot(...guidance)) + lateDetail * (logConditional + legibility);
+      }
+      // Reserve space for established arrows before a new midpoint can compete for it.
+      arrows.sort((a, b) => a.level - b.level || b.priority - a.priority);
+    }
+    const contourCount = 1 + Math.round(2 * lateDetail);
+    scoreCache.set(key, {arrows, clearSegment: density && densityOutlineTest(plot, density, selection.layer, contourCount)});
     if (scoreCache.size > 16) scoreCache.delete(scoreCache.keys().next().value);
   }
-  return scoreCache.get(key);
+  const grid = scoreCache.get(key);
+  for (const {fields} of grid.arrows) {
+    fields.cfg = state.w === 0 ? fields.unconditional
+      : fields.conditional.map((value, i) => value + (state.w - 1) * fields.guidance[i]);
+  }
+  return grid;
 }
 
 function tracePath(plot, values, frame, particle) {
   const {ctx, x, y} = plot;
-  const start = positions(values, 0, particle);
-  ctx.moveTo(x(start[0]), y(start[1]));
+  const stride = manifest.particles * 2;
+  let offset = particle * 2;
+  ctx.beginPath();
+  ctx.moveTo(x(values[offset]), y(values[offset + 1]));
   for (let step = 1; step <= frame; step++) {
-    const point = positions(values, step, particle);
-    ctx.lineTo(x(point[0]), y(point[1]));
+    offset += stride;
+    ctx.lineTo(x(values[offset]), y(values[offset + 1]));
   }
+  if (!Number.isInteger(frame)) {
+    const [px, py] = positions(values, frame, particle);
+    ctx.lineTo(x(px), y(py));
+  }
+  ctx.stroke();
 }
 
-function drawSamplingScores(plot, point, fields, names, limit, highlight = false) {
-  if (highlight && names.length === scoreFields.length && names.every(name => Math.hypot(...fields[name]) <= limit)) {
-    const end = state.w > 1 ? fields.cfg : fields.conditional;
-    const line = end.map((value, axis) => value - fields.unconditional[axis]);
-    arrow(plot, point, line, '#7295b9', {
-      offset: fields.unconditional, dash: [2, 3], highlight: true, head: false,
-    });
+function pathView(trajectories, particle = null) {
+  let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
+  const start = particle === null ? 0 : 2 * particle;
+  const stride = particle === null ? 2 : 2 * manifest.particles;
+  for (const values of trajectories) {
+    for (let i = start; i < values.length; i += stride) {
+      minX = Math.min(minX, values[i]);
+      maxX = Math.max(maxX, values[i]);
+      minY = Math.min(minY, values[i + 1]);
+      maxY = Math.max(maxY, values[i + 1]);
+    }
   }
+  return {center: [(minX + maxX) / 2, (minY + maxY) / 2], bound: 0.58 * Math.max(maxX - minX, maxY - minY, 0.1)};
+}
+
+function drawSelectedPaths(plot, frame, id) {
+  const {ctx, x, y} = plot;
+  ctx.lineCap = ctx.lineJoin = 'round';
+  const order = manifest.presets.filter(w => w !== state.w).concat(state.w);
+  for (const w of order) {
+    const path = w === state.w ? selection.trajectory : selection.byWeight.get(w);
+    const {color, dash} = pathStyles[w] ?? activeStyle;
+    ctx.strokeStyle = color;
+    ctx.lineWidth = w === state.w ? 3 : 1.8;
+    ctx.setLineDash(dash);
+    tracePath(plot, path, frame, id);
+    const [px, py] = positions(path, frame, id);
+    ctx.beginPath();
+    ctx.arc(x(px), y(py), 2.8, 0, 2 * Math.PI);
+    ctx.fillStyle = color;
+    ctx.fill();
+  }
+  ctx.setLineDash([]);
+  const [sx, sy] = positions(selection.trajectory, 0, id);
+  const px = x(sx), py = y(sy);
+  ctx.fillStyle = '#254536';
+  ctx.fillRect(px - 2.5, py - 2.5, 5, 5);
+  ctx.font = '600 10px "DM Sans", sans-serif';
+  ctx.textAlign = 'left';
+  ctx.textBaseline = 'bottom';
+  ctx.strokeStyle = '#fffefa';
+  ctx.lineWidth = 3;
+  ctx.strokeText('Start', px + 5, py - 1);
+  ctx.fillText('Start', px + 5, py - 1);
+}
+
+function updatePathLegend(frame, fields, sigma) {
+  const {id, transition} = state.sample;
+  const selected = id !== null && state.trails;
+  $('path-legend').hidden = !selected;
+  const hasEndpoints = transition?.spread === selection.spread && transition?.condition === state.condition && transition.w === state.w;
+  for (const entry of $('path-legend').children) {
+    const current = entry.id === 'active-path-entry';
+    entry.hidden = current && Object.hasOwn(pathStyles, state.w);
+    const w = current ? state.w : Number(entry.dataset.pathWeight);
+    const branch = hasEndpoints && (w === 1 ? transition.from : w === state.w ? transition.to : null);
+    entry.textContent = branch ? `w = ${w} ends in ${branch}` : `w = ${w}`;
+    entry.setAttribute('aria-current', String(!entry.hidden && w === state.w));
+  }
+  const readout = $('path-probability');
+  readout.hidden = !selected || state.fieldView !== 'probe' || state.w === 1;
+  if (readout.hidden) return;
+  const reference = query(positions(selection.byWeight.get(1), frame, id), sigma, state.condition, 1);
+  const percent = value => (100 * value).toFixed(1) + '%';
+  readout.textContent = `Condition probability P(${conditions.events[state.condition].title} | xₜ) at this step · ${percent(reference.posterior)} at w = 1 · ${percent(fields.posterior)} at w = ${state.w}`;
+}
+
+function probeScoreScale(fields, pixels) {
+  // Keep one linear scale for every w at this point and noise level.
+  const maxWeight = manifest.presets.at(-1);
+  const strongest = fields.conditional.map((v, axis) => v + (maxWeight - 1) * fields.guidance[axis]);
+  const longest = Math.max(Math.hypot(...fields.unconditional), Math.hypot(...strongest));
+  return longest > 0 ? Math.min(24, 0.22 * pixels / longest) : 24;
+}
+
+function gridScoreNames(plot, point, fields, names, limit, clearSegment, scale, compact) {
+  if (!clearSegment && limit === Infinity) return names;
+  const origin = [plot.x(point[0]), plot.y(point[1])];
+  return names.filter(name => {
+    const [vx, vy] = fields[name];
+    if (Math.hypot(vx, vy) > limit) return false;
+    if (!clearSegment) return true;
+    const dx = scale * vx, dy = -scale * vy;
+    const end = [origin[0] + dx, origin[1] + dy];
+    return clearSegment(origin, end) && scoreHead(dx, dy, compact)
+      .every(([hx, hy]) => clearSegment(end, [end[0] + hx, end[1] + hy]));
+  });
+}
+
+// Space each flow independently, so toggling another overlay preserves its visible arrows.
+function reserveCloseupArrow({neighbors, occupied}, plot, point, vector, radius, scale, slices) {
+  const [vx, vy] = vector;
+  const length = Math.hypot(vx, vy);
+  if (neighbors.some(other => Math.hypot(point[0] - other.point[0], point[1] - other.point[1]) < radius
+    && vx * other.vector[0] + vy * other.vector[1] > 0.94 * length * other.length)) return false;
+
+  const x = plot.x(point[0]), y = plot.y(point[1]);
+  const dx = scale * vx, dy = -scale * vy;
+  const boxes = [];
+  // Short boxes along the shaft leave the empty corners of long diagonal arrows available.
+  for (let i = 0; i < slices; i++) {
+    const a = i / slices, b = (i + 1) / slices;
+    const box = {
+      left: x + Math.min(a * dx, b * dx) - 3, right: x + Math.max(a * dx, b * dx) + 3,
+      top: y + Math.min(a * dy, b * dy) - 3, bottom: y + Math.max(a * dy, b * dy) + 3,
+    };
+    if (occupied.some(other => other.left <= box.right && other.right >= box.left
+      && other.top <= box.bottom && other.bottom >= box.top)) return false;
+    boxes.push(box);
+  }
+  occupied.push(...boxes);
+  neighbors.push({point, vector, length});
+  return true;
+}
+
+function drawSamplingScores(plot, point, fields, names, options = {}) {
   for (const name of names) {
-    const vector = fields[name];
-    if (Math.hypot(...vector) > limit) continue;
-    arrow(plot, point, vector, fieldColors[name], {highlight});
+    arrow(plot, point, fields[name], fieldColors[name], options);
+  }
+  if (names.length === scoreFields.length) {
+    const scores = [fields.unconditional];
+    if (state.w > 0 && state.w < 1) scores.push(fields.cfg);
+    scores.push(fields.conditional);
+    if (state.w > 1) scores.push(fields.cfg);
+    connectScoreTips(plot, point, scores, options);
   }
 }
 
-function samplingDensity(frame, effectiveSigma) {
+function drawScoreDetail(fields, location) {
+  const svg = d3.select('#detail-vectors');
+  const names = ['unconditional', 'conditional', 'cfg'];
+  const limits = [0, 1].map(i => d3.extent([0, ...names.map(name => fields[name][i])]));
+  const width = 230, height = 126, pad = 10;
+  const spanX = limits[0][1] - limits[0][0], spanY = limits[1][1] - limits[1][0];
+  const fit = Math.min((width - 2 * pad) / spanX, (height - 2 * pad) / spanY);
+  // Use a common scale in powers of two. A moving tip can grow before the diagram refits.
+  const scale = Number.isFinite(fit) ? 2 ** Math.floor(Math.log2(fit)) : 1;
+  const ox = width / 2 - scale * (limits[0][1] + limits[0][0]) / 2;
+  const oy = height / 2 + scale * (limits[1][1] + limits[1][0]) / 2;
+  const tips = names.map(name => ({
+    name, x: ox + scale * fields[name][0], y: oy - scale * fields[name][1],
+  }));
+  const [u, c, g] = tips;
+  const last = state.w > 1 ? g : c;
+  svg.select('.tip-line').attr('d', `M${u.x},${u.y}L${last.x},${last.y}`);
+  svg.select('.vectors').selectAll('path').data(tips).join('path')
+    .attr('stroke', d => fieldColors[d.name]).attr('stroke-width', (_, i) => 4.6 - i * 1.4)
+    .attr('fill', 'none').attr('stroke-linejoin', 'round').attr('stroke-linecap', 'round')
+    .attr('d', ({x, y}) => {
+      const dx = x - ox, dy = y - oy, length = Math.hypot(dx, dy);
+      if (length < 0.1) return null;
+      const [a, b] = scoreHead(dx, dy, false);
+      return `M${ox},${oy}L${x},${y}M${x + a[0]},${y + a[1]}L${x},${y}L${x + b[0]},${y + b[1]}`;
+    });
+  svg.select('.tips').selectAll('circle').data(tips).join('circle')
+    .attr('cx', d => d.x).attr('cy', d => d.y).attr('r', (_, i) => 3.4 - i)
+    .attr('fill', d => fieldColors[d.name]);
+  svg.select('.origin').attr('cx', ox).attr('cy', oy);
+  $('detail-position').textContent = `(${location.map(number).join(', ')}) · w = ${state.w}`;
+  const barUnits = 2 ** Math.floor(Math.log2(44 / scale));
+  svg.select('.scale-bar').attr('d', `M8,141h${barUnits * scale}`);
+  svg.select('.scale-label').text(`${number(barUnits)} score units`);
+  const overlap = Math.hypot(last.x - u.x, last.y - u.y) < 1;
+  $('detail-relation').textContent = overlap ? 'All three tips coincide at this scale.'
+    : state.w === 0 ? 'The CFG tip coincides with the unconditional tip.'
+    : state.w === 1 ? 'The CFG tip coincides with the conditional tip.'
+    : state.w < 1 ? `The CFG tip lies ${number(100 * state.w)}% of the way from unconditional to conditional.`
+    : `CFG extends past conditional by ${number(state.w - 1)}× the unconditional-to-conditional gap.`;
+}
+
+function samplingDensity(frame) {
   const key = `${selection.spread}:${frame}`;
   if (!samplingContourCache.has(key)) {
-    const density = samplingDensityAt(selection.densityFrames, effectiveSigma);
+    const sigma = valueAt(manifest.noise, valueAt(manifest.displayFrames, frame));
+    const density = samplingDensityAt(selection.densityFrames, Math.hypot(sigma, selection.spread));
     samplingContourCache.set(key, {...density, contours: density.contours ?? cleanContours(density.values, density.meta)});
     if (samplingContourCache.size > 10) samplingContourCache.delete(samplingContourCache.keys().next().value);
   }
@@ -286,90 +664,155 @@ function samplingDensity(frame, effectiveSigma) {
 function renderSampling() {
   if (!selection?.trajectory) return;
   const {trajectory, spread} = selection;
-  const frame = closest(manifest.displayFrames, state.step);
-  const sigma = manifest.noise[manifest.displayFrames[frame]];
+  const frame = samplingFrame();
+  const sigma = valueAt(manifest.noise, valueAt(manifest.displayFrames, frame));
   const effectiveSigma = Math.hypot(sigma, spread);
-  const density = samplingDensity(frame, effectiveSigma);
-  const baseView = state.region ?? (state.autoZoom ? sampleBounds.auto[frame] : sampleBounds.full);
+  const density = samplingDensity(frame);
+  const {id, point} = state.sample;
+  const location = id === null ? point : positions(trajectory, frame, id);
+  const progress = frame / Math.max(1, manifest.displayFrames.length - 1);
+  const baseView = state.region ?? (state.autoZoom ? autoSamplingView(fullSamplingView.bound, progress, location) : fullSamplingView);
+  $('auto-zoom-scale').textContent = state.autoZoom && !state.region ? `${number(fullSamplingView.bound / baseView.bound)}×` : '';
   const view = {center: baseView.center, bound: baseView.bound / state.magnification};
+  const fieldsToDraw = scoreFields.filter(field => state.overlays.has(field));
+  const showDetail = state.fieldView === 'density' && fieldsToDraw.length === scoreFields.length;
+  $('score-detail').hidden = !showDetail;
   const plot = surface(sampleCanvas, view.bound, {square: true, center: view.center});
   const {ctx, x, y} = plot;
   const pixels = plot.right - plot.left;
   const useDensity = state.fieldView === 'density';
-  const lattice = fieldGrid(view, pixels, sampleBounds.full.bound / view.bound, useDensity ? effectiveSigma : null);
-  const inRegion = useDensity ? densityFieldMask(density, state.target) : null;
-  const limit = useDensity ? 1.5 * lattice.referenceSpacing * plot.unit : Infinity;
-  const start = frame * manifest.particles * 2;
-  const particles = trajectory.subarray(start, start + 2 * manifest.particles);
-  const points = lattice.xs.flatMap(x => lattice.ys.map(y => [x, y]));
-  plot.fieldPoints = inRegion ? points.filter(inRegion) : points;
+  const probeOnly = state.fieldView === 'probe';
+  const lattice = probeOnly ? null : fieldGrid(view, pixels, fullSamplingView.bound, useDensity ? effectiveSigma : null);
+  const zoom = fullSamplingView.bound / view.bound;
+  // Use sampling variance t here so target smoothing does not shift the onset of refinement.
+  const lateDetail = useDensity ? Math.max(0, 1 - sigma ** 2 / 0.00124)
+    * Math.max(0, Math.min(1, (zoom - 4) / 8)) : 0;
+  const inCurrentBand = lateDetail > 0 ? densityFieldMask(density, selection.layer, -1, lateDetail) : null;
+  const inCore = lateDetail > 0 ? densityFieldMask(density, selection.layer, 1, lateDetail) : null;
+  const maskFrame = Math.max(0, frame - maskLagFrames);
+  const inRegion = useDensity ? densityFieldMask(samplingDensity(maskFrame), selection.layer) : null;
+  // A shared field scale makes score lengths comparable at every grid point and across weights.
+  const fieldScale = useDensity ? Math.min(3, Math.max(0.22, 0.12 * effectiveSigma * plot.unit))
+    : fullGridUnitsPerScore * plot.unit;
+  const rawLimit = useDensity ? 2.4 * lattice.referenceSpacing * plot.unit : Infinity;
+  const filterSpacing = useDensity ? lattice.filterSpacing : 0;
+  const scorePerCell = filterSpacing * plot.unit / fieldScale;
+  const limit = lateDetail > 0 ? rawLimit + lateDetail * (Math.min(rawLimit, 4 * scorePerCell) - rawLimit) : rawLimit;
+  const particles = particleRow(trajectory, frame, selection.framePoints);
+  const points = lattice ? lattice.xs.flatMap(x => lattice.ys.map(y => [x, y])) : [];
+  plot.fieldPoints = inRegion ? points.filter(p => inRegion(p) && (!inCurrentBand || inCurrentBand(p))) : points;
   samplePlot = plot;
-  const fieldsToDraw = scoreFields.filter(field => state.overlays.has(field));
-  const arrows = fieldsToDraw.length ? gridScores(frame, effectiveSigma, pixels, plot.fieldPoints) : [];
-  if (!inRegion) drawFieldGrid(plot, lattice);
-  grid(plot, true, gridTicks(plot));
-  drawTrees(plot, density.contours, density.meta, state.target);
-  if (frame === 0) drawGaussianPrior(plot, Math.sqrt(manifest.initialization.displayVariance));
-  const {id, point} = state.sample;
-  const location = id === null ? point : positions(trajectory, frame, id);
+  $('score-tip-key').hidden = fieldsToDraw.length !== scoreFields.length;
+  $('score-tip-key').textContent = state.w > 1 ? 'Extrapolation' : state.w > 0 && state.w < 1 ? 'Interpolation' : 'Score tips';
+  const scoreGrid = fieldsToDraw.length && !probeOnly ? gridScores(frame, effectiveSigma, plot, useDensity ? density : null, lateDetail, scorePerCell, lattice) : null;
+  if (state.fieldView === 'full') drawFieldGrid(plot, lattice);
+  else grid(plot);
+  if (selection.paint) selection.paint(plot, density);
+  else drawTrees(plot, density.contours, density.meta, selection.layer);
   const probeInRegion = !inRegion || inRegion(location);
   const highlight = probeInRegion && location.every((value, i) => Math.abs(value - view.center[i]) <= view.bound);
   let selectedFields;
 
   clip(plot);
-  ctx.beginPath();
-  const radius = manifest.particles < 450 ? 1.6 : 1.22;
-  for (let p = 0; p < particles.length; p += 2) {
-    const px = x(particles[p]), py = y(particles[p + 1]);
-    ctx.moveTo(px + radius, py);
-    ctx.arc(px, py, radius, 0, 2 * Math.PI);
-  }
-  ctx.fillStyle = '#263d337a';
-  ctx.fill();
-  ctx.globalAlpha = 0.68;
-  for (const {point, fields} of arrows) {
-    if (highlight && point[0] === location[0] && point[1] === location[1]) selectedFields = fields;
-    else drawSamplingScores(plot, point, fields, fieldsToDraw, limit);
-  }
-  ctx.globalAlpha = 1;
-  if (id !== null && state.trails && frame > 0) {
-    ctx.strokeStyle = '#245995';
-    ctx.lineWidth = 2.5;
-    ctx.lineCap = ctx.lineJoin = 'round';
+  if (state.allTrajectories) {
+    for (const [name, ids] of Object.entries(selection.cohorts)) {
+      ctx.strokeStyle = cohortColors[name] + '24';
+      ctx.lineWidth = 0.8;
+      if (frame > 0) {
+        for (const id of ids) tracePath(plot, trajectory, frame, id);
+      }
+    }
+    for (const [name, ids] of Object.entries(selection.cohorts)) {
+      ctx.beginPath();
+      for (const id of ids) {
+        const px = x(particles[2 * id]), py = y(particles[2 * id + 1]);
+        ctx.moveTo(px + 1.8, py);
+        ctx.arc(px, py, 1.8, 0, 2 * Math.PI);
+      }
+      ctx.fillStyle = cohortColors[name] + 'd0';
+      ctx.fill();
+    }
+  } else {
     ctx.beginPath();
-    tracePath(plot, trajectory, frame, id);
-    ctx.stroke();
+    for (let i = 0; i < particles.length; i += 2) {
+      const px = x(particles[i]), py = y(particles[i + 1]);
+      ctx.moveTo(px + 1.22, py);
+      ctx.arc(px, py, 1.22, 0, 2 * Math.PI);
+    }
+    ctx.fillStyle = '#263d337a';
+    ctx.fill();
   }
+  const fieldOpacity = state.allTrajectories ? 0.25 : 0.68;
+  if (useDensity) {
+    ctx.save();
+    ctx.lineJoin = ctx.lineCap = 'round';
+  }
+  const closeupLayout = lateDetail > 0
+    ? Object.fromEntries(fieldsToDraw.map(name => [name, {occupied: [], neighbors: []}])) : null;
+  const repeatRadius = 2.5 * filterSpacing * lateDetail;
+  for (const {point, fields, opacity = 1} of scoreGrid?.arrows ?? []) {
+    if (highlight && point[0] === location[0] && point[1] === location[1]) {
+      selectedFields = fields;
+      continue;
+    }
+    const {clearSegment} = scoreGrid;
+    let names = gridScoreNames(plot, point, fields, fieldsToDraw, limit, clearSegment, fieldScale, true);
+    if (closeupLayout && names.length) {
+      const slices = inCore(point) ? 1 + Math.round(4 * lateDetail) : 1;
+      names = names.filter(name => reserveCloseupArrow(closeupLayout[name], plot, point, fields[name],
+        repeatRadius, fieldScale * lateDetail, slices));
+    }
+    ctx.globalAlpha = fieldOpacity * opacity;
+    drawSamplingScores(plot, point, fields, names, {scale: fieldScale, compact: useDensity, clearSegment});
+  }
+  if (useDensity) ctx.restore();
+  ctx.globalAlpha = 1;
+  if (id !== null && state.trails && frame > 0) drawSelectedPaths(plot, frame, id);
   marker(plot, location);
-  const fields = selectedFields ?? query(location, effectiveSigma, state.target, state.w);
-  if (highlight) drawSamplingScores(plot, location, fields, fieldsToDraw, limit, true);
+  const fields = selectedFields ?? query(location, effectiveSigma, state.condition, state.w);
+  if (showDetail) drawScoreDetail(fields, location);
+  const scale = probeOnly ? probeScoreScale(fields, pixels) : fieldScale;
+  const probeScores = probeInRegion ? gridScoreNames(plot, location, fields, fieldsToDraw, limit, scoreGrid?.clearSegment, scale, false) : [];
+  if (highlight) drawSamplingScores(plot, location, fields, probeScores, {highlight: true, scale, clearSegment: scoreGrid?.clearSegment});
   ctx.restore();
-  $('field-view-caption').textContent = useDensity
-    ? `Density region · ${lattice.xs.length} per axis · ≤ ${number(limit)} px` : 'Full grid · raw scores';
+  $('field-view-caption').textContent = probeOnly ? `Selected point · ${number(scale)} px per score unit`
+    : useDensity ? `Density region · mask at step ${number(valueAt(manifest.displayFrames, maskFrame))} · ${lattice.xs.length} × ${lattice.ys.length} grid · ${number(fieldScale)} px/unit · raw cutoff ≤ ${number(limit)} units` : `Full grid · ${fullGridUnitsPerScore} plot units per score unit`;
+  updatePathLegend(frame, fields, effectiveSigma);
   $('particle-heading').textContent = id === null ? 'Free probe' : `Particle ${id + 1}`;
   $('particle-description').textContent = `· (x, y) = (${number(location[0])}, ${number(location[1])}) · w = ${state.w}`;
   $('probe-values').innerHTML = fieldsToDraw.map(name => {
     const norm = Math.hypot(...fields[name]);
-    const hidden = probeInRegion && norm <= limit ? '' : '<small>hidden</small>';
+    const hidden = probeScores.includes(name) ? '' : '<small>hidden</small>';
     return `<li style="--probe-color:${fieldColors[name]}">${scoreLabels[name]} <strong>${number(norm)}</strong>${hidden}</li>`;
   }).join('');
 }
 
+function setFieldView(view) {
+  state.fieldView = view;
+  pressed('[data-field-view]', view, 'fieldView');
+  const guides = {
+    full: 'Full grid keeps each arrow tip at the same plot coordinates as you zoom. The grid expands with the view and adds midpoints at 1.5×, 3×, 6× and 12× zoom.',
+    density: `Grid points use the selected condition’s 95% density region from up to ${maskLagFrames} saved frames earlier. The spacing changes gradually from 1× to 2×. At higher zoom, new arrows fade in between existing ones. Each flow uses the same length and contour checks whether shown alone or together. Late close-ups favor dense branch interiors, space out parallel arrows and avoid inner contours. Click a point to compare its scores in detail.`,
+    probe: 'Arrows share the displayed scale. It stays fixed across strengths at the same location and time.',
+  };
+  $('field-view-guide').textContent = guides[view];
+}
+
 function renderComparison(force = false) {
-  if (!selection?.density) return;
+  if (!comparison?.density) return;
   const j = closest(manifest.comparisonFrames, state.step);
   if (j === activePlotFrame && !force) return;
   activePlotFrame = j;
   const n = manifest.grid, count = n * n, base = j * count * 3;
   const bound = manifest.bounds[j], sigma = manifest.noise[manifest.comparisonFrames[j]];
-  const frames = selection.chosen.frames, m = frames[j];
+  const frames = comparison.chosen.frames, m = frames[j];
   const {densityMax, differenceLimit, residualLimit, weightedLimit, magnitudeLimit} = manifest.common[state.target].frames[j];
-  const tilt = selection.density.subarray(base, base + count);
-  const actual = selection.density.subarray(base + count, base + 2 * count);
-  const weighted = selection.density.subarray(base + 2 * count, base + 3 * count);
-  const magnitude = selection.magnitude.subarray(j * count, (j + 1) * count);
+  const tilt = comparison.density.subarray(base, base + count);
+  const actual = comparison.density.subarray(base + count, base + 2 * count);
+  const weighted = comparison.density.subarray(base + 2 * count, base + 3 * count);
+  const magnitude = comparison.magnitude.subarray(j * count, (j + 1) * count);
   const peak = Math.max(...tilt);
-  const coefficient = 0.5 * state.w * (1 - state.w);
+  const coefficient = 0.5 * comparison.w * (1 - comparison.w);
   const weightedView = state.residual === 'weighted';
 
   const displayMap = (id, fn, limit, signed, units, mask) => {
@@ -392,7 +835,7 @@ function renderComparison(force = false) {
   }
   for (const plot of fpPlots) marker(plot, state.fpPoint);
   $('residual-subtitle').textContent = weightedView ? 'F · density-weighted residual' : 'R · normalized lecture condition';
-  const zero = state.w === 0 || state.w === 1;
+  const zero = comparison.w === 0 || comparison.w === 1;
   const significant = m.fp > Math.max(manifest.tolerance.residualDisplay, 5 * m.directWeightedError);
   $('condition').classList.toggle('warning', !zero && significant);
   $('condition').textContent = zero ? 'Consistent by theory · R ≡ 0'
@@ -405,16 +848,16 @@ function renderComparison(force = false) {
   const baselineLabel = m.baseline.length === 1 ? 'Independent matched-tilt start'
     : zero ? 'Direct GMM sampling range' : 'Direct GMM controls (w = 0, 1)';
   $('baseline-note').textContent = `${manifest.samples.toLocaleString()} particles · ${baselineLabel} ${number(Math.min(...baselines))}${baselines.length > 1 ? '–' + number(Math.max(...baselines)) : ''} nats`;
-  const series = (key) => [...new Set([0, 1, state.w])].sort((a, b) => Number(a === state.w) - Number(b === state.w))
-    .map(w => ({label: 'w = ' + w, selected: w === state.w, values: manifest.datasets[tag(w)].frames.map(d => d[key])}));
+  const series = (key) => [...new Set([0, 1, comparison.w])].sort((a, b) => Number(a === comparison.w) - Number(b === comparison.w))
+    .map(w => ({label: 'w = ' + w, selected: w === comparison.w, values: manifest.datasets[tag(w)].frames.map(d => d[key])}));
   const onSelect = index => setStep(manifest.comparisonFrames[Math.max(0, Math.min(index, manifest.comparisonFrames.length - 1))]);
   chart($('js-chart'), series('js'), j, 'nats', onSelect);
   chart($('fp-chart'), series('fp'), j, 'per variance-time', onSelect);
 
-  const result = query(state.fpPoint, sigma, state.target, state.w);
+  const result = query(state.fpPoint, sigma, state.target, comparison.w);
   const local = result.guidance[0] ** 2 + result.guidance[1] ** 2;
   const r = coefficient * (local - m.meanM);
-  const logTilt = state.w * result.logConditional + (1 - state.w) * result.logUnconditional - m.logZ;
+  const logTilt = comparison.w * result.logConditional + (1 - comparison.w) * result.logUnconditional - m.logZ;
   const values = [
     ['M(x)', local], ['Tilted mean of M', m.meanM], ['w(1−w)/2', coefficient],
     ['Normalized R(x)', r], ['Weighted F(x)', Math.exp(logTilt) * r], ['Tilted log-density', logTilt],
@@ -439,6 +882,7 @@ function setStep(step) {
 }
 
 function setPlaying(active) {
+  if (active) stopSweep();
   state.playing = active;
   cancelAnimationFrame(playbackRequest);
   $('play').innerHTML = active ? '<span aria-hidden="true">Ⅱ</span> Pause' : '<span aria-hidden="true">▶</span> Play';
@@ -446,12 +890,12 @@ function setPlaying(active) {
   if (!active) return;
   if (state.step === manifest.noise.length - 1) setStep(0);
   const frames = manifest.displayFrames;
-  const startFrame = closest(frames, state.step);
+  const startFrame = samplingFrame();
   const start = performance.now();
   function tick(now) {
     if (!state.playing) return;
-    const frame = Math.min(frames.length - 1, startFrame + Math.floor((now - start) / 80));
-    if (frames[frame] !== state.step) setStep(frames[frame]);
+    const frame = Math.min(frames.length - 1, startFrame + Math.max(0, now - start) / msPerSavedFrame);
+    setStep(valueAt(frames, frame));
     if (frame < frames.length - 1) playbackRequest = requestAnimationFrame(tick);
     else setPlaying(false);
   }
@@ -471,15 +915,15 @@ function setMagnification(value) {
   scoreCache.clear();
 }
 
-function fitSamplingView() {
+function fitSamplingView(region = null) {
   clearRegionDrag();
-  state.region = null;
+  state.region = region;
   setMagnification(1);
 }
 
 function clearRegionDrag() {
   regionDrag = null;
-  zoomBox.hidden = true;
+  sampleCanvas.classList.remove('is-panning');
 }
 
 function canvasPointer(canvas, event) {
@@ -487,12 +931,8 @@ function canvasPointer(canvas, event) {
   return [event.clientX - rect.left, event.clientY - rect.top];
 }
 
-function boxEndpoint(plot, [x, y]) {
-  return [Math.max(plot.left, Math.min(plot.right, x)), Math.max(plot.top, Math.min(plot.bottom, y))];
-}
-
 function pickSample(plot, [x, y]) {
-  const frame = closest(manifest.displayFrames, state.step);
+  const frame = samplingFrame();
   let minimum = 8, id = null;
   for (let i = 0; i < manifest.particles; i++) {
     const location = positions(selection.trajectory, frame, i);
@@ -515,41 +955,59 @@ function pickSample(plot, [x, y]) {
 }
 
 function connectSamplingPointer(canvas) {
+  canvas.addEventListener('wheel', event => {
+    const plot = samplePlot;
+    const anchor = pointOn(plot, event);
+    if (!anchor || !event.deltaY || regionDrag) return;
+    event.preventDefault();
+    const unit = event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? plot.height : 1;
+    const current = fullSamplingView.bound / plot.bound;
+    // A fitted view can extend beyond the slider range. Start from its actual scale.
+    const minZoom = Math.min(Number($('sampling-zoom').min), current);
+    const maxZoom = Math.max(Number($('sampling-zoom').max), current);
+    const zoom = Math.max(minZoom, Math.min(maxZoom, current * Math.exp(-0.002 * unit * event.deltaY)));
+    if (zoom === current && !state.autoZoom) return;
+    const ratio = current / zoom;
+    const center = anchor.map((v, i) => v + ratio * (plot.center[i] - v));
+    state.region = {center, bound: fullSamplingView.bound};
+    state.autoZoom = $('zoom').checked = false;
+    setMagnification(zoom);
+    renderSampling();
+  }, {passive: false});
   canvas.addEventListener('pointerdown', event => {
     const plot = samplePlot;
     if (!event.isPrimary || event.button !== 0 || regionDrag || !pointOn(plot, event) || !selection?.trajectory) return;
-    if (state.playing) setPlaying(false);
+    setPlaying(false);
     canvas.setPointerCapture(event.pointerId);
     canvas.focus({preventScroll: true});
-    regionDrag = {pointerId: event.pointerId, plot, start: canvasPointer(canvas, event)};
+    regionDrag = {pointerId: event.pointerId, plot, start: canvasPointer(canvas, event), moved: false};
   });
-  canvas.addEventListener('pointermove', event => {
-    if (regionDrag?.pointerId !== event.pointerId) return;
+  function pan(event) {
     const {plot, start} = regionDrag;
-    const end = boxEndpoint(plot, canvasPointer(canvas, event));
-    zoomBox.hidden = Math.max(Math.abs(end[0] - start[0]), Math.abs(end[1] - start[1])) < 12;
-    zoomBox.style.left = `${Math.min(start[0], end[0])}px`;
-    zoomBox.style.top = `${Math.min(start[1], end[1])}px`;
-    zoomBox.style.width = `${Math.abs(end[0] - start[0])}px`;
-    zoomBox.style.height = `${Math.abs(end[1] - start[1])}px`;
+    const [x, y] = canvasPointer(canvas, event);
+    const dx = x - start[0], dy = y - start[1];
+    if (!regionDrag.moved && Math.hypot(dx, dy) < 5) return;
+    if (!regionDrag.moved) {
+      regionDrag.moved = true;
+      canvas.classList.add('is-panning');
+      if (state.autoZoom && !state.region) setMagnification(fullSamplingView.bound / plot.bound);
+      state.autoZoom = $('zoom').checked = false;
+    }
+    state.region = {center: [plot.center[0] - dx / plot.unit, plot.center[1] + dy / plot.unit],
+      bound: plot.bound * state.magnification};
+    renderSampling();
+  }
+  canvas.addEventListener('pointermove', event => {
+    if (regionDrag?.pointerId === event.pointerId) pan(event);
   });
   canvas.addEventListener('pointerup', event => {
     if (regionDrag?.pointerId !== event.pointerId) return;
-    const {plot, start} = regionDrag;
-    const end = boxEndpoint(plot, canvasPointer(canvas, event));
-    clearRegionDrag();
-    const size = Math.max(Math.abs(end[0] - start[0]), Math.abs(end[1] - start[1]));
-    if (size < 12) {
-      pickSample(plot, end);
-    } else {
-      const [x0, y0] = plot.point(...start);
-      const [x1, y1] = plot.point(...end);
-      const baseBound = plot.bound * state.magnification;
-      const zoom = Math.floor(4 * baseBound / (size / (2 * plot.unit))) / 4;
-      state.region = {center: [(x0 + x1) / 2, (y0 + y1) / 2], bound: baseBound};
-      setMagnification(Math.max(1, Math.min(Number($('sampling-zoom').max), zoom)));
+    pan(event);
+    if (!regionDrag.moved) {
+      pickSample(regionDrag.plot, canvasPointer(canvas, event));
+      renderSampling();
     }
-    renderSampling();
+    clearRegionDrag();
   });
   for (const name of ['pointercancel', 'lostpointercapture']) {
     canvas.addEventListener(name, event => {
@@ -558,42 +1016,50 @@ function connectSamplingPointer(canvas) {
   }
 }
 
+function setAllTrajectories(value) {
+  state.allTrajectories = value;
+  $('all-trajectories').setAttribute('aria-pressed', String(value));
+  $('all-trajectories-note').hidden = $('cohort-key').hidden = !value;
+}
+
 function connect() {
-  for (const slider of strengthSliders) {
-    const presets = manifest.presets;
-    slider.min = presets[0];
-    slider.max = presets.at(-1);
-    slider.step = presets[1] - presets[0];
-    slider.addEventListener('input', () => {
-      if (state.playing) setPlaying(false);
-      syncStrength(slider.valueAsNumber);
-    });
-    slider.addEventListener('change', () => selectWeight(slider.valueAsNumber));
+  for (const w of manifest.presets) {
+    const entry = document.createElement('span');
+    entry.dataset.pathWeight = w;
+    entry.style.setProperty('--path-color', pathStyles[w].color);
+    entry.style.setProperty('--path-style', pathStyles[w].dash.length ? 'dashed' : 'solid');
+    $('path-legend').append(entry);
   }
-  all('[data-control=class]').forEach(container => {
-    container.replaceChildren(...['A', 'B'].map(value => {
-      const button = document.createElement('button');
-      button.type = 'button';
-      button.textContent = value;
-      button.dataset.class = value;
-      button.setAttribute('aria-label', `Class ${value}`);
-      button.addEventListener('click', () => {
-        state.target = value;
-        loadSelection();
-      });
-      return button;
-    }));
-  });
+  const activeEntry = document.createElement('span');
+  activeEntry.id = 'active-path-entry';
+  activeEntry.style.setProperty('--path-color', activeStyle.color);
+  $('path-legend').append(activeEntry);
+  for (const slider of all('[data-control=strength]')) {
+    const max = targetProfiles[state.targetSigma].weights.at(-1);
+    slider.max = max;
+    slider.nextElementSibling.lastElementChild.textContent = max;
+    slider.addEventListener('input', () => selectWeight(slider.valueAsNumber));
+  }
+  $('play-weight').addEventListener('click', toggleSweep);
   for (const name of Object.keys(plotsBySection)) {
     const slider = $(name + '-frame');
     const frames = name === 'sampling' ? manifest.displayFrames : manifest.comparisonFrames;
     slider.max = frames.length - 1;
+    if (name === 'sampling') slider.addEventListener('keydown', event => {
+      const direction = {ArrowRight: 1, ArrowUp: 1, ArrowLeft: -1, ArrowDown: -1}[event.key];
+      if (!direction) return;
+      event.preventDefault();
+      const frame = direction > 0 ? Math.floor(slider.valueAsNumber) + 1 : Math.ceil(slider.valueAsNumber) - 1;
+      slider.value = Math.min(frames.length - 1, Math.max(0, frame));
+      slider.dispatchEvent(new Event('input'));
+    });
     slider.addEventListener('input', () => {
+      stopSweep();
       setPlaying(false);
-      setStep(frames[Number(slider.value)]);
+      setStep(valueAt(frames, slider.valueAsNumber));
     });
   }
-  for (const value of [0, ...Object.keys(targetProfiles)]) {
+  for (const value of Object.keys(targetProfiles)) {
     const spread = Number(value);
     const button = document.createElement('button');
     button.type = 'button';
@@ -608,16 +1074,16 @@ function connect() {
   }
   $('target-noise-control').hidden = Object.keys(targetProfiles).length === 0;
   for (const button of all('[data-field-view]')) button.addEventListener('click', () => {
-    state.fieldView = button.dataset.fieldView;
-    pressed('[data-field-view]', state.fieldView, 'fieldView');
+    setFieldView(button.dataset.fieldView);
     renderSampling();
   });
   $('score-example').addEventListener('click', () => {
     setPlaying(false);
-    const point = state.target === 'A' ? [0.15, -0.30] : [0.30, -0.15];
-    const frame = closest(manifest.displayFrames, state.step);
-    const view = state.region ?? (state.autoZoom ? sampleBounds.auto[frame] : sampleBounds.full);
-    if (point.some((value, i) => Math.abs(value - view.center[i]) > view.bound / state.magnification)) {
+    const event = conditions.events[state.condition];
+    const point = event.ranges ? conditions.geometry[event.ranges[0][0] / 8].segment[4]
+      : event.family === 'band' ? conditions.geometry[0].segment[4]
+      : [0.15, -0.30];
+    if (samplePlot && point.some((value, i) => Math.abs(value - samplePlot.center[i]) > samplePlot.bound)) {
       fitSamplingView();
     }
     state.sample = {id: null, point};
@@ -632,16 +1098,23 @@ function connect() {
   });
   $('play').addEventListener('click', () => { if (state.playing || selection?.trajectory) setPlaying(!state.playing); });
   $('reset').addEventListener('click', () => {
+    stopSweep();
     setPlaying(false);
     fitSamplingView();
     setStep(0);
   });
   $('fit-sampling-view').addEventListener('click', () => {
-    fitSamplingView();
+    const view = state.allTrajectories && selection?.trajectory ? pathView([selection.trajectory]) : null;
+    fitSamplingView(view);
     renderSampling();
   });
-  $('final').addEventListener('click', () => { setPlaying(false); setStep(manifest.noise.length - 1); });
+  $('final').addEventListener('click', () => { stopSweep(); setPlaying(false); setStep(manifest.noise.length - 1); });
   $('trails').addEventListener('change', event => { state.trails = event.target.checked; renderSampling(); });
+  $('all-trajectories-note').textContent = `Showing all ${manifest.particles.toLocaleString()} paths at the selected strength up to the displayed step. Fit view includes their full extent.`;
+  $('all-trajectories').addEventListener('click', () => {
+    setAllTrajectories(!state.allTrajectories);
+    renderSampling();
+  });
   $('zoom').addEventListener('change', event => {
     state.autoZoom = event.target.checked;
     fitSamplingView();
@@ -700,7 +1173,7 @@ function connect() {
     if (!entries.some(entry => entry.isIntersecting)) return;
     visibility.disconnect();
     compareRequested = true;
-    loadMaps(selection, pending);
+    if (comparison) loadMaps(comparison, pending);
   }, {rootMargin: '480px 0px'});
   visibility.observe($('distribution'));
   visibility.observe($('consistency'));
@@ -732,31 +1205,41 @@ setupNavigation();
 
 async function start() {
   try {
-    const [m, d, profiles] = await Promise.all([
+    const [m, d, profiles, catalog] = await Promise.all([
       request('manifest.json').then(response => response.json()),
       request('gmm.json').then(response => response.json()),
-      request('target-noise/profiles.json', {optional: true}).then(response => response?.json() ?? {}),
+      request('target-noise/sweeps.json').then(response => response.json()),
+      request('conditions/index.json').then(response => response.json()),
     ]);
-    manifest = m;
+    manifest = {...m, presets: m.presets.filter(w => Object.hasOwn(pathStyles, w))};
+    fullSamplingView = {center: [0, 0], bound: 1.5 * Math.sqrt(m.initialization.displayVariance)};
     targetProfiles = profiles;
-    query = makeScoreQuery(d);
-    const profile = m.samplingContours;
-    const [cleanDensity, temporalDensity] = await Promise.all([
-      binary(m.contours.file, 2 * m.contours.side ** 2), binary(profile.file, profile.length),
+    catalog.geometry = withSegmentFootprints(catalog.geometry, d.components);
+    conditions = catalog;
+    const [cleanDensity, metrics, families] = await Promise.all([
+      binary(m.contours.file, 2 * m.contours.side ** 2),
+      request(catalog.comparison).then(response => response.json()),
+      Promise.all((catalog.families ?? []).map(file => request(file).then(r => r.json()))),
     ]);
+    for (const family of families) {
+      Object.assign(catalog.events, family.events);
+      for (const [spread, rows] of Object.entries(family.comparison)) Object.assign(metrics[spread], rows);
+    }
+    const requested = new URLSearchParams(location.search).get('condition');
+    if (requested && Object.hasOwn(catalog.events, requested)) {
+      state.condition = requested;
+    } else if (!catalog.events[state.condition]) state.condition = 'A';
+    query = makeScoreQuery(d, catalog.events, spatialModels);
     trees = cleanContours(cleanDensity, m.contours);
-    const clean = {sigma: 0, meta: m.contours, values: cleanDensity, contours: trees};
-    targetDensities.set(0, clean);
-    samplingDensityFrames = [clean];
-    profile.frames.forEach((meta, i) => {
-      if (meta) samplingDensityFrames.push({sigma: m.noise[m.displayFrames[i]], meta, values: temporalDensity});
-    });
-    samplingDensityFrames.sort((a, b) => a.sigma - b.sigma);
     $('component-count').textContent = (2 * m.dataset.componentsPerClass).toLocaleString() + ' Gaussian components';
     state.step = nearestNoiseStep(0.12);
-    connect();
+    diversity = makeDiversity($('diversity'), selectWeight, traceParticle);
     renderHero();
-    await Promise.all([loadSelection(), loadDiversity()]);
+    conditionUI = conditionControls(catalog, metrics, chooseCondition);
+    conditionUI.select(state.condition);
+    connect();
+    refreshComparison();
+    await loadSampling();
   } catch (error) {
     for (const section of Object.keys(plotsBySection)) {
       status(section, `Unable to load the explorer. Serve the repository over HTTP and check the generated data. ${error.message}`, false);

@@ -33,31 +33,12 @@ export function surface(canvas, bound, {square = false, hero = false, center = [
   return {ctx, x, y, point, unit, width, height, left, right, top, bottom, bound, hero, center};
 }
 
-export function samplingViews(trajectories, count, frames, priorStd = 1) {
-  // Fit the central particle extents of the reference trajectories in one square view.
-  const axis = new Float32Array(count);
-  const priorBound = 1.5 * priorStd;
-  const auto = Array.from({length: frames}, (_, frame) => {
-    const ranges = [0, 1].map(dimension => {
-      let low = Infinity, high = -Infinity;
-      for (const values of trajectories) {
-        const start = frame * count * 2 + dimension;
-        for (let i = 0; i < count; i++) axis[i] = values[start + 2 * i];
-        axis.sort();
-        low = Math.min(low, d3.quantileSorted(axis, 0.01));
-        high = Math.max(high, d3.quantileSorted(axis, 0.99));
-      }
-      return [low, high];
-    });
-    // Ease from the centered prior viewport into the shared fit.
-    const fit = Math.min(frame / 6, 1);
-    const bound = Math.max(...ranges.map(([low, high]) => high - low), 0.02) * 0.59;
-    return {
-      center: ranges.map(([low, high]) => fit * (low + high) / 2),
-      bound: (1 - fit) * priorBound + fit * Math.min(priorBound, bound),
-    };
-  });
-  return {auto, full: {center: [0, 0], bound: priorBound}};
+export function autoSamplingView(fullBound, progress, focus) {
+  // Ease in log magnification so that equal scale changes feel equally fast.
+  const ease = p => p * p * (3 - 2 * p);
+  const zoom = 12 ** ease(progress);
+  const follow = ease(Math.min(1, 2 * progress));
+  return {bound: fullBound / zoom, center: focus.map(value => follow * value)};
 }
 
 export function clip(plot) {
@@ -78,19 +59,63 @@ export function gridTicks(plot) {
   };
 }
 
-export function fieldGrid(view, pixels, zoom, densitySigma = null) {
-  const dense = densitySigma !== null;
-  const base = dense ? Math.max(7, Math.min(21, Math.floor(pixels / 16)))
-    : Math.max(5, Math.min(11, Math.floor(pixels / 26)));
+function worldGrid(view, spacing) {
+  const axis = center => {
+    const first = Math.floor((center - view.bound) / spacing) + 1;
+    const end = Math.ceil((center + view.bound) / spacing);
+    return Array.from({length: end - first}, (_, i) => (first + i) * spacing);
+  };
+  return {xs: axis(view.center[0]), ys: axis(view.center[1]), referenceSpacing: spacing};
+}
+
+function smoothstep(value) {
+  const t = Math.max(0, Math.min(1, value));
+  return t * t * (3 - 2 * t);
+}
+
+export function fieldGrid(view, pixels, fullBound, densitySigma = null) {
+  const zoom = fullBound / view.bound;
+  const baseIntervals = Math.max(6, Math.min(12, Math.floor(pixels / 15)));
+  const baseSpacing = 2 * fullBound / baseIntervals;
+  const level = 1 + Math.floor(Math.log2(zoom / 1.5));
+  if (densitySigma === null) return worldGrid(view, baseSpacing / 2 ** level);
+
+  const base = Math.max(7, Math.min(21, Math.floor(pixels / 16)));
   const target = base + 2 * Math.round(4 * Math.log2(Math.max(1, zoom)));
   const odd = value => value % 2 ? value : value - 1;
-  const coarseCount = odd(Math.max(5, Math.min(21, Math.floor(pixels / 10), target)));
-  const refinedCount = Math.max(coarseCount, Math.min(65, Math.floor(pixels / 7)));
-  const progress = dense ? Math.max(0, 0.5 * Math.log10(1 / Math.max(0.01, densitySigma))) : 0;
-  const count = odd(Math.round(coarseCount + progress * (refinedCount - coarseCount)));
-  const spacing = 2 * view.bound / (count + 1);
-  const axis = center => Array.from({length: count}, (_, i) => center + (i - (count - 1) / 2) * spacing);
-  return {xs: axis(view.center[0]), ys: axis(view.center[1]), referenceSpacing: 2 * view.bound / (coarseCount + 1)};
+  const referenceCount = n => odd(Math.max(5, Math.min(21, Math.floor(pixels / 10), n)));
+  const progress = Math.max(0, 0.5 * Math.log10(1 / Math.max(0.01, densitySigma)));
+  const intervals = n => {
+    const coarse = odd(Math.max(5, Math.round(0.8 * referenceCount(n))));
+    const refined = Math.max(coarse, Math.min(43, Math.floor(pixels / 11)));
+    return odd(Math.round(coarse + progress * (refined - coarse))) + 1;
+  };
+  const referenceSpacing = 2 * view.bound / (referenceCount(target) + 1);
+  const filterSpacing = 2 * view.bound / intervals(target);
+
+  if (zoom < 2) {
+    // Start with the overview pitch in world units. Ease it onto the 2× lattice.
+    const overviewSpacing = 2 * Math.max(fullBound, view.bound) / intervals(base);
+    const spacing = overviewSpacing + (baseSpacing / 2 - overviewSpacing) * smoothstep(zoom - 1);
+    return {...worldGrid(view, spacing), referenceSpacing, filterSpacing};
+  }
+
+  // Fade the next subdivision in over the last 20% before each Full grid split.
+  const nextSplit = 1.5 * 2 ** level;
+  const blend = smoothstep((zoom / nextSplit - 0.8) / 0.2);
+  const finest = blend > 0 ? level + 1 : level;
+  const spacing = baseSpacing / 2 ** finest;
+  const pointLevel = ([x, y]) => {
+    let ix = Math.round(x / spacing), iy = Math.round(y / spacing);
+    let depth = finest;
+    while (depth > 1 && ix % 2 === 0 && iy % 2 === 0) {
+      ix /= 2;
+      iy /= 2;
+      depth--;
+    }
+    return depth;
+  };
+  return {...worldGrid(view, spacing), referenceSpacing, filterSpacing, pointLevel, level, blend};
 }
 
 function rasterDensity({meta, values}, label, x, y) {
@@ -107,6 +132,34 @@ function rasterDensity({meta, values}, label, x, y) {
   return low * (1 - fy) + high * fy;
 }
 
+// Neighboring playhead positions use the same two rasters. Resample once per grid pair.
+const densityGridCache = new WeakMap();
+
+function densityOnGrid(source, grid) {
+  const {side, bound} = grid;
+  const start = source.meta.offset ?? 0;
+  if (side === source.meta.side && bound === source.meta.bound) {
+    return source.values.subarray(start, start + 2 * side ** 2);
+  }
+  let grids = densityGridCache.get(source);
+  if (!grids) {
+    grids = new Map();
+    densityGridCache.set(source, grids);
+  }
+  const key = side + ':' + bound;
+  if (grids.has(key)) return grids.get(key);
+  const values = new Float32Array(2 * side ** 2);
+  const axis = Array.from({length: side}, (_, i) => (i + 0.5) * (2 * bound / side) - bound);
+  let i = 0;
+  for (const label of [0, 1]) {
+    for (const y of axis) {
+      for (const x of axis) values[i++] = rasterDensity(source, label, x, y);
+    }
+  }
+  grids.set(key, values);
+  return values;
+}
+
 export function samplingDensityAt(frames, sigma) {
   const next = frames.findIndex(frame => frame.sigma >= sigma);
   if (next === -1) return frames.at(-1);
@@ -115,30 +168,25 @@ export function samplingDensityAt(frames, sigma) {
   const lower = frames[next - 1];
   const weight = (sigma - lower.sigma) / (upper.sigma - lower.sigma);
   const mix = (a, b) => a + weight * (b - a);
-  const {side, bound} = upper.meta;
+  const grid = lower.meta.side > upper.meta.side ? lower.meta : upper.meta;
+  const {side, bound} = grid;
   const levels = lower.meta.levels.map((row, label) =>
     row.map((value, i) => mix(value, upper.meta.levels[label][i])));
-  const spacing = 2 * bound / side;
-  const axis = Array.from({length: side}, (_, i) => (i + 0.5) * spacing - bound);
-  const values = new Float32Array(2 * side ** 2);
-  for (const label of [0, 1]) {
-    let i = label * side ** 2;
-    for (const y of axis) {
-      for (const x of axis) {
-        values[i++] = mix(rasterDensity(lower, label, x, y), rasterDensity(upper, label, x, y));
-      }
-    }
-  }
+  const a = densityOnGrid(lower, grid), b = densityOnGrid(upper, grid);
+  const values = new Float32Array(a.length);
+  for (let i = 0; i < values.length; i++) values[i] = mix(a[i], b[i]);
   return {sigma, meta: {side, bound, levels}, values};
 }
 
-export function densityFieldMask(density, target) {
+export function densityFieldMask(density, target, level = -1, inward = 0) {
   const label = target === 'A' ? 0 : 1;
-  const cutoff = density.meta.levels[label].at(-1);
+  const levels = density.meta.levels[label];
+  const i = level < 0 ? levels.length + level : level;
+  const cutoff = levels[i] + inward * (levels[Math.max(i - 1, 0)] - levels[i]);
   return ([x, y]) => rasterDensity(density, label, x, y) >= cutoff;
 }
 
-export function drawFieldGrid(plot, {xs, ys}) {
+export function drawFieldGrid(plot, {xs, ys, referenceSpacing}) {
   const {ctx, x, y, left, top, right, bottom} = plot;
   ctx.beginPath();
   for (const value of xs) {
@@ -151,6 +199,8 @@ export function drawFieldGrid(plot, {xs, ys}) {
   }
   ctx.strokeStyle = '#c4d5c65c';
   ctx.stroke();
+  const major = value => Math.round(value / referenceSpacing) % 2 === 0;
+  grid(plot, true, {xs: xs.filter(major), ys: ys.filter(major)});
 }
 
 export function grid(plot, labels = true, {xs, ys} = gridTicks(plot)) {
@@ -191,51 +241,80 @@ export function cleanContours(values, meta) {
   });
 }
 
-export function drawGaussianPrior(plot, std) {
-  const {ctx, x, y, unit} = plot;
+function densityTransform(ctx, plot, meta) {
+  ctx.translate(plot.x(-meta.bound), plot.y(-meta.bound));
+  const scale = 2 * meta.bound * plot.unit / meta.side;
+  ctx.scale(scale, -scale);
+  return scale;
+}
+
+const selectedDensityFills = ['#e1ab8150', '#d1956a55', '#c6764859'];
+const heroContextFills = ['#91a99752', '#779d8455', '#628d755f'];
+
+export function drawDensityLayer(plot, levels, meta, selected, hero = false, extraOuter = null) {
+  const {ctx} = plot;
   clip(plot);
-  ctx.beginPath();
-  ctx.arc(x(0), y(0), std * unit, 0, 2 * Math.PI);
-  ctx.lineWidth = 1.4;
-  ctx.strokeStyle = '#49755e';
-  ctx.fillStyle = '#dbe9dc66';
-  ctx.fill();
-  ctx.stroke();
-  const label = std / Math.SQRT2;
-  ctx.font = '700 11px "DM Sans", sans-serif';
-  ctx.textAlign = 'left';
-  ctx.textBaseline = 'bottom';
-  ctx.fillStyle = '#315d46';
-  ctx.fillText('1σ', x(label) + 4, y(label) - 3);
+  const scale = densityTransform(ctx, plot, meta);
+  const path = d3.geoPath(null, ctx);
+  const color = selected ? '#a65936' : hero ? '#4c7060' : '#68776c';
+  ctx.strokeStyle = color + (hero ? 'ae' : '8b');
+  ctx.lineWidth = (hero ? .83 : .69) / scale;
+  levels.forEach((shape, level) => {
+    ctx.beginPath();
+    path(shape);
+    ctx.fillStyle = selected ? selectedDensityFills[level] : hero ? heroContextFills[level] : '#a8b2a52d';
+    if (level === 0 && extraOuter) {
+      // Consistent ring winding fills the union once, including where regions overlap.
+      const area = new Path2D(extraOuter);
+      d3.geoPath(null, area)(shape);
+      ctx.fill(area);
+    } else {
+      ctx.fill('evenodd');
+    }
+    ctx.stroke();
+  });
   ctx.restore();
 }
 
-export function drawTrees(plot, contours, meta, target, hero = false) {
-  const {ctx, unit, x, y} = plot;
-  clip(plot);
-  ctx.translate(x(-meta.bound), y(-meta.bound));
-  const scale = 2 * meta.bound * unit / meta.side;
-  ctx.scale(scale, -scale);
+export function drawTrees(plot, contours, meta, target, hero = false, extraOuter = null) {
   for (const index of target === 'A' ? [1, 0] : [0, 1]) {
     const selected = 'AB'[index] === target;
-    const color = selected ? '#a65936' : hero ? '#4c7060' : '#68776c';
-    const path = d3.geoPath(null, ctx);
-    contours[index].forEach((shape, level) => {
-      ctx.beginPath();
-      path(shape);
-      ctx.fillStyle = selected ? ['#e1ab8150', '#d1956a55', '#c6764859'][level]
-        : hero ? ['#91a99752', '#779d8455', '#628d755f'][level] : '#a8b2a52d';
-      ctx.strokeStyle = color + (hero ? 'ae' : '8b');
-      ctx.lineWidth = (hero ? 0.83 : 0.69) / scale;
-      ctx.fill('evenodd');
-      ctx.stroke();
-    });
+    drawDensityLayer(plot, contours[index], meta, selected, hero, selected ? extraOuter : null);
   }
-  ctx.restore();
 }
 
-function scoreTip([x, y], [vx, vy]) {
-  return [x + vx, y - vy];
+// Test the actual shafts and tip connectors against a buffered copy of the visible outline.
+export function densityOutlineTest(plot, {contours, meta}, target, contourCount = 1) {
+  const raster = document.createElement('canvas');
+  raster.width = Math.ceil(plot.width);
+  raster.height = Math.ceil(plot.height);
+  const ctx = raster.getContext('2d', {willReadFrequently: true});
+  const cell = 2 * meta.bound * plot.unit / meta.side;
+  ctx.setTransform(cell, 0, 0, -cell,
+    plot.x(-meta.bound), plot.y(-meta.bound));
+  ctx.lineWidth = 5 / cell; // Allow for the rendered strokes on both sides of the outline.
+  ctx.lineJoin = 'round';
+  ctx.beginPath();
+  const path = d3.geoPath(null, ctx);
+  for (const contour of contours[target === 'A' ? 0 : 1].slice(0, contourCount)) path(contour);
+  ctx.stroke();
+  const {width, height, data} = ctx.getImageData(0, 0, raster.width, raster.height);
+  const outline = new Uint8Array(width * height);
+  for (let i = 0; i < outline.length; i++) outline[i] = data[4 * i + 3];
+  return (a, b) => {
+    const dx = b[0] - a[0], dy = b[1] - a[1];
+    const steps = Math.max(1, Math.ceil(Math.hypot(dx, dy)));
+    for (let i = 0; i <= steps; i++) {
+      const x = Math.floor(a[0] + dx * i / steps);
+      const y = Math.floor(a[1] + dy * i / steps);
+      if (x >= 0 && y >= 0 && x < width && y < height && outline[y * width + x]) return false;
+    }
+    return true;
+  };
+}
+
+function scoreTip([x, y], [vx, vy], scale) {
+  return [x + scale * vx, y - scale * vy];
 }
 
 function visibleArrowRange({left, right, top, bottom}, x, y, dx, dy) {
@@ -267,11 +346,46 @@ function strokeScore(ctx, color, highlight, clipped = false) {
   ctx.globalAlpha = opacity;
 }
 
-export function arrow(plot, point, v, color, {offset, dash, highlight, head = true} = {}) {
+export function connectScoreTips(plot, point, scores, {highlight, scale = 1, clearSegment} = {}) {
   const {ctx, x, y} = plot;
   const origin = [x(point[0]), y(point[1])];
-  const [ax, ay] = offset ? scoreTip(origin, offset) : origin;
-  const [bx, by] = scoreTip([ax, ay], v);
+  const tips = scores.map(score => scoreTip(origin, score, scale));
+  ctx.save();
+  ctx.strokeStyle = highlight ? '#345978' : '#637d92';
+  ctx.lineWidth = highlight ? 1.8 : 1.15;
+  ctx.lineCap = 'butt';
+  for (let i = 1; i < tips.length; i++) {
+    const [ax, ay] = tips[i - 1], [bx, by] = tips[i];
+    const dx = bx - ax, dy = by - ay, length = Math.hypot(dx, dy);
+    if (length < 0.2 || (clearSegment && !clearSegment(tips[i - 1], tips[i]))) continue;
+    const visible = visibleArrowRange(plot, ax, ay, dx, dy);
+    if (!visible) continue;
+    const [first, last] = visible;
+    // Center a dash at both real tips, including the conditional tip between the others.
+    const period = length / Math.max(1, Math.round(length / (highlight ? 7 : 5)));
+    ctx.setLineDash([0.6 * period, 0.4 * period]);
+    ctx.lineDashOffset = 0.3 * period + first * length;
+    ctx.beginPath();
+    ctx.moveTo(ax + first * dx, ay + first * dy);
+    ctx.lineTo(ax + last * dx, ay + last * dy);
+    ctx.stroke();
+  }
+  ctx.restore();
+}
+
+export function scoreHead(dx, dy, compact) {
+  const length = Math.hypot(dx, dy);
+  const ratio = length ? Math.min((compact ? 5 : 7) / length, compact ? 0.58 : 0.4) : 0;
+  const angle = compact ? 0.65 : 0.5;
+  const along = ratio * Math.cos(angle), across = ratio * Math.sin(angle);
+  return [[-along * dx + across * dy, -along * dy - across * dx],
+    [-along * dx - across * dy, -along * dy + across * dx]];
+}
+
+export function arrow(plot, point, v, color, {highlight, scale = 1, compact = false} = {}) {
+  const {ctx, x, y} = plot;
+  const [ax, ay] = [x(point[0]), y(point[1])];
+  const [bx, by] = scoreTip([ax, ay], v, scale);
   const dx = bx - ax, dy = by - ay;
   const length = Math.hypot(dx, dy);
   if (length < 0.2) return;
@@ -283,24 +397,14 @@ export function arrow(plot, point, v, color, {offset, dash, highlight, head = tr
   ctx.beginPath();
   ctx.moveTo(ax + first * dx, ay + first * dy);
   ctx.lineTo(ax + last * dx, ay + last * dy);
-  if (dash) {
-    const dashScale = Math.min(1, length / (dash[0] + 1.5 * dash[1]));
-    ctx.setLineDash(dash.map(value => value * dashScale));
-    ctx.lineDashOffset = first * length;
+  if (last < 1) {
+    strokeScore(ctx, color, highlight, true);
+    return;
   }
-  if (dash || last < 1 || !head) {
-    strokeScore(ctx, color, highlight, last < 1);
-    if (dash) {
-      ctx.setLineDash([]);
-      ctx.lineDashOffset = 0;
-    }
-    if (last < 1 || !head) return;
-    ctx.beginPath();
-  }
-  const angle = Math.atan2(dy, dx), headSize = Math.min(7, length * 0.4);
-  ctx.moveTo(bx - headSize * Math.cos(angle - 0.5), by - headSize * Math.sin(angle - 0.5));
+  const [a, b] = scoreHead(dx, dy, compact);
+  ctx.moveTo(bx + a[0], by + a[1]);
   ctx.lineTo(bx, by);
-  ctx.lineTo(bx - headSize * Math.cos(angle + 0.5), by - headSize * Math.sin(angle + 0.5));
+  ctx.lineTo(bx + b[0], by + b[1]);
   strokeScore(ctx, color, highlight);
 }
 
@@ -356,13 +460,15 @@ export function chart(element, series, index, unit, onSelect, axis = {}) {
   const pad = {top: 15, bottom: 36, left: 56, right: 22};
   const last = series[0].values.length - 1;
   const maximum = d3.max(series, line => d3.max(line.values)) || 1e-5;
-  const x = d3.scaleLinear([0, last], [pad.left, width - pad.right]);
-  const y = d3.scaleLinear([0, maximum * 1.09], [height - pad.bottom, pad.top]).nice(4);
+  const positions = axis.positions ?? d3.range(last + 1);
+  const x = d3.scaleLinear([positions[0], positions[last]], [pad.left, width - pad.right]);
+  const xAt = i => x(positions[i]);
+  const y = d3.scaleLinear([0, axis.yMax ?? maximum * 1.09], [height - pad.bottom, pad.top]).nice(4);
   element.replaceChildren();
   const svg = d3.select(element).append('svg').attr('viewBox', `0 0 ${width} ${height}`)
     .attr('role', 'img').attr('aria-label', element.getAttribute('aria-label'));
   const yAxis = svg.append('g').attr('transform', `translate(${pad.left},0)`)
-    .call(d3.axisLeft(y).ticks(4).tickSize(-(width - pad.left - pad.right)).tickFormat(number));
+    .call(d3.axisLeft(y).ticks(4).tickSize(-(width - pad.left - pad.right)).tickFormat(axis.formatY ?? number));
   yAxis.select('.domain').remove();
   yAxis.selectAll('line').attr('stroke', '#e8eadf');
   yAxis.selectAll('text').attr('fill', '#536459').attr('dx', '-4');
@@ -373,9 +479,9 @@ export function chart(element, series, index, unit, onSelect, axis = {}) {
   svg.append('text').attr('x', width / 2).attr('y', height - 4)
     .attr('text-anchor', 'middle').attr('fill', '#536459').attr('font-size', 10)
     .text(axis.title ?? 'Saved reverse schedule · high noise → clean');
-  const range = d3.line().defined(Number.isFinite).x((_, i) => x(i)).y(v => y(v));
+  const range = d3.line().defined(Number.isFinite).x((_, i) => xAt(i)).y(v => y(v));
   for (const [i, line] of series.entries()) {
-    const color = line.selected ? sequential : [orange, '#688598', '#80649c'][i % 3];
+    const color = line.stroke ?? (line.selected ? sequential : [orange, '#688598', '#80649c'][i % 3]);
     line.color = color;
     svg.append('path').attr('d', range(line.values)).attr('stroke', color)
       .attr('stroke-width', line.selected ? 2.4 : 1.4)
@@ -383,16 +489,16 @@ export function chart(element, series, index, unit, onSelect, axis = {}) {
       .attr('fill', 'none');
   }
   const selected = series.find(line => line.selected);
-  svg.append('line').attr('x1', x(index)).attr('x2', x(index)).attr('y1', pad.top)
+  svg.append('line').attr('x1', xAt(index)).attr('x2', xAt(index)).attr('y1', pad.top)
     .attr('y2', height - pad.bottom).attr('stroke', '#a5b2a3').attr('stroke-dasharray', '3 3');
   if (Number.isFinite(selected.values[index])) {
-    svg.append('circle').attr('cx', x(index)).attr('cy', y(selected.values[index]))
-      .attr('r', 4.3).attr('stroke', '#fffdfa').attr('stroke-width', 1.5).attr('fill', sequential)
+    svg.append('circle').attr('cx', xAt(index)).attr('cy', y(selected.values[index]))
+      .attr('r', 4.3).attr('stroke', '#fffdfa').attr('stroke-width', 1.5).attr('fill', selected.color)
       .append('title').text(number(selected.values[index]) + ' ' + unit);
   }
   svg.append('rect').attr('x', pad.left).attr('y', pad.top).attr('width', width - pad.left - pad.right)
     .attr('height', height - pad.top - pad.bottom).attr('fill', 'transparent').style('cursor', 'crosshair')
-    .on('click', event => onSelect(Math.round(x.invert(d3.pointer(event, svg.node())[0]))));
+    .on('click', event => onSelect(d3.bisectCenter(positions, x.invert(d3.pointer(event, svg.node())[0]))));
   const legend = document.createElement('div');
   legend.className = 'chart-legend';
   legend.innerHTML = series.map(line => `<span><i style="--curve:${line.color}"></i>${line.label}</span>`).join('');
