@@ -78,8 +78,9 @@ export function gridTicks(plot) {
   };
 }
 
-export function fieldGrid(view, pixels, zoom) {
-  const base = Math.max(5, Math.min(11, Math.floor(pixels / 26)));
+export function fieldGrid(view, pixels, zoom, dense = false) {
+  const base = dense ? Math.max(7, Math.min(21, Math.floor(pixels / 16)))
+    : Math.max(5, Math.min(11, Math.floor(pixels / 26)));
   const target = base + 2 * Math.round(4 * Math.log2(Math.max(1, zoom)));
   const limit = Math.max(5, Math.min(21, Math.floor(pixels / 10), target));
   const count = limit % 2 ? limit : limit - 1;
@@ -88,45 +89,32 @@ export function fieldGrid(view, pixels, zoom) {
   return {xs: axis(view.center[0]), ys: axis(view.center[1]), spacing};
 }
 
-export function particleFieldWindows({center, bound}, pixels, particles) {
-  const columns = pixels < 420 ? 4 : 5;
-  const tile = 2 * bound / columns;
-  const width = 0.9 * tile;
-  const [minX, minY] = center.map(value => value - bound);
-  const buckets = Array.from({length: columns ** 2}, () => ({count: 0, sumX: 0, sumY: 0}));
-  for (let i = 0; i < particles.length; i += 2) {
-    const x = particles[i], y = particles[i + 1];
-    const col = Math.floor((x - minX) / tile), row = Math.floor((y - minY) / tile);
-    if (col < 0 || col >= columns || row < 0 || row >= columns) continue;
-    const bucket = buckets[row * columns + col];
-    bucket.count++;
-    bucket.sumX += x;
-    bucket.sumY += y;
-  }
-  const samples = Math.max(2, Math.min(4, Math.floor(0.9 * pixels / (columns * 26))));
-  const spacing = width / samples;
-  const positions = start => Array.from({length: samples}, (_, i) => start + (i + 0.5) * spacing);
-  const startOfWindow = (mean, tileStart) =>
-    Math.max(tileStart, Math.min(tileStart + tile - width, mean - width / 2));
-  const ranked = buckets.map((bucket, index) => ({...bucket, index}))
-    .filter(bucket => bucket.count > 0).sort((a, b) => b.count - a.count);
-  const threshold = Math.max(1, 0.06 * (ranked[0]?.count ?? 0));
-  return ranked.filter(bucket => bucket.count >= threshold).slice(0, 5).map(({count, sumX, sumY, index}) => {
-    const left = startOfWindow(sumX / count, minX + (index % columns) * tile);
-    const bottom = startOfWindow(sumY / count, minY + Math.floor(index / columns) * tile);
-    return {left, bottom, width, xs: positions(left), ys: positions(bottom), spacing};
-  });
+function relativeDensity({meta, values}, label, x, y) {
+  const {side, bound, levels, offset = 0} = meta;
+  const factor = side / (2 * bound);
+  const px = (x + bound) * factor - 0.5, py = (y + bound) * factor - 0.5;
+  const col = Math.floor(px), row = Math.floor(py);
+  if (col < 0 || col >= side - 1 || row < 0 || row >= side - 1) return 0;
+  const i = offset + label * side ** 2 + row * side + col;
+  const fx = px - col, fy = py - row;
+  const low = values[i] * (1 - fx) + values[i + 1] * fx;
+  const high = values[i + side] * (1 - fx) + values[i + side + 1] * fx;
+  return (low * (1 - fy) + high * fy) / levels[label].at(-1);
 }
 
-export function drawFieldWindows({ctx, x, y, unit}, windows) {
-  ctx.fillStyle = '#537f9620';
-  ctx.strokeStyle = '#628498a6';
-  ctx.lineWidth = 1;
-  for (const {left, bottom, width} of windows) {
-    const side = unit * width;
-    ctx.fillRect(x(left), y(bottom + width), side, side);
-    ctx.strokeRect(x(left), y(bottom + width), side, side);
-  }
+export function densityFieldMask(frames, sigma, margin) {
+  const next = frames.findIndex(frame => frame.sigma >= sigma);
+  const upper = frames[next < 0 ? frames.length - 1 : next];
+  const lower = frames[Math.max(0, (next < 0 ? frames.length : next) - 1)];
+  const weight = upper === lower ? 0 : (sigma - lower.sigma) / (upper.sigma - lower.sigma);
+  // Probe the contour and its neighborhood in data coordinates, rather than broadening the scores.
+  const offsets = [[0, 0], ...[margin / 2, margin].flatMap(radius =>
+    Array.from({length: 8}, (_, i) => [radius * Math.cos(i * Math.PI / 4), radius * Math.sin(i * Math.PI / 4)]))];
+  return ([x, y]) => offsets.some(([dx, dy]) => [0, 1].some(label => {
+    const a = relativeDensity(lower, label, x + dx, y + dy);
+    const value = weight ? a + weight * (relativeDensity(upper, label, x + dx, y + dy) - a) : a;
+    return value >= 1;
+  }));
 }
 
 export function drawFieldGrid(plot, {xs, ys}) {

@@ -1,7 +1,7 @@
 import {makeScoreQuery} from './math.js';
 import {makeDiversity} from './diversity.js';
-import {arrow, chart, cleanContours, clip, colorbar, drawFieldGrid, drawFieldWindows, drawGaussianPrior, drawTrees,
-  fieldColors, fieldGrid, grid, gridTicks, heatmap, marker, number, particleFieldWindows, samplingViews, surface} from './plots.js';
+import {arrow, chart, cleanContours, clip, colorbar, densityFieldMask, drawFieldGrid, drawGaussianPrior, drawTrees,
+  fieldColors, fieldGrid, grid, gridTicks, heatmap, marker, number, samplingViews, surface} from './plots.js';
 
 const $ = id => document.getElementById(id);
 const all = selector => [...document.querySelectorAll(selector)];
@@ -53,6 +53,7 @@ const plotsBySection = {
   consistency: [$('magnitude'), $('residual')],
 };
 let manifest, targetProfiles, query, trees, selection, diversity, pending = 0, samplingTicket = 0, activePlotFrame = -1;
+let cleanDensity, densityFrames, fieldViewTicket = 0;
 const targetShapes = new Map();
 let compareRequested = false;
 const scoreCache = new Map();
@@ -256,15 +257,47 @@ function probeScore(fields, name) {
   return name === 'guidance' ? fields.guidance.map(value => state.w * value) : fields[name];
 }
 
-function drawProbeScores(plot, point, fields, names) {
+function drawSamplingScores(plot, point, fields, names, limit, highlight = false) {
   for (const name of names) {
     const guide = name === 'guidance';
-    arrow(plot, point, probeScore(fields, name), fieldColors[name], {
+    const vector = probeScore(fields, name);
+    if (Math.hypot(...vector) > limit) continue;
+    arrow(plot, point, vector, fieldColors[name], {
       offset: guide ? fields.unconditional : null,
       dash: guide ? [2, 1.5] : name === 'cfg' ? [3, 2] : null,
-      highlight: true,
+      highlight,
     });
   }
+}
+
+async function setFieldView(view) {
+  const ticket = ++fieldViewTicket;
+  const note = $('density-field-status');
+  note.textContent = '';
+  if (view === 'density' && !densityFrames) {
+    const profile = manifest.samplingContours;
+    const button = document.querySelector('[data-field-view=density]');
+    button.disabled = true;
+    note.textContent = 'Loading density contours…';
+    try {
+      const values = await binary(profile.file, profile.length);
+      densityFrames = [{sigma: 0, meta: manifest.contours, values: cleanDensity}];
+      profile.frames.forEach((meta, i) => {
+        if (meta) densityFrames.push({sigma: manifest.noise[manifest.displayFrames[i]], meta, values});
+      });
+      densityFrames.sort((a, b) => a.sigma - b.sigma);
+    } catch (error) {
+      if (ticket === fieldViewTicket) note.textContent = `Could not load density contours. ${error.message}`;
+      return;
+    } finally {
+      button.disabled = false;
+    }
+  }
+  if (ticket !== fieldViewTicket) return;
+  note.textContent = '';
+  state.fieldView = view;
+  pressed('[data-field-view]', view, 'fieldView');
+  renderSampling();
 }
 
 function renderSampling() {
@@ -278,25 +311,25 @@ function renderSampling() {
   const plot = surface(sampleCanvas, view.bound, {square: true, center: view.center});
   const {ctx, x, y} = plot;
   const pixels = plot.right - plot.left;
-  const lattice = fieldGrid(view, pixels, sampleBounds.full.bound / view.bound);
+  const useDensity = state.fieldView === 'density';
+  const lattice = fieldGrid(view, pixels, sampleBounds.full.bound / view.bound, useDensity);
+  const inRegion = useDensity ? densityFieldMask(densityFrames, effectiveSigma, 0.35 * lattice.spacing) : null;
+  const limit = useDensity ? 1.5 * lattice.spacing * plot.unit : Infinity;
   const start = frame * manifest.particles * 2;
   const particles = trajectory.subarray(start, start + 2 * manifest.particles);
-  const windows = state.fieldView === 'particles' ? particleFieldWindows(view, pixels, particles) : null;
-  const samplingGrids = windows ?? [lattice];
-  plot.fieldPoints = samplingGrids.flatMap(({xs, ys}) => xs.flatMap(x => ys.map(y => [x, y])));
+  const points = lattice.xs.flatMap(x => lattice.ys.map(y => [x, y]));
+  plot.fieldPoints = inRegion ? points.filter(inRegion) : points;
   samplePlot = plot;
   const arrows = gridScores(frame, effectiveSigma, pixels, plot.fieldPoints);
-  const length = Math.min(17, (windows ? 0.46 : 0.65) * (samplingGrids[0]?.spacing ?? lattice.spacing) * plot.unit);
-  const flowColor = fieldColors[state.w === 0 ? 'unconditional' : state.w === 1 ? 'conditional' : 'cfg'];
   const fieldsToDraw = scoreFields.filter(field => state.overlays.has(field));
-  if (!windows) drawFieldGrid(plot, lattice);
+  if (!inRegion) drawFieldGrid(plot, lattice);
   grid(plot, true, gridTicks(plot));
   drawTrees(plot, shapes, contourMeta, state.target);
-  if (windows) drawFieldWindows(plot, windows);
   if (frame === 0) drawGaussianPrior(plot, Math.sqrt(manifest.initialization.displayVariance));
   const {id, point} = state.sample;
   const location = id === null ? point : positions(trajectory, frame, id);
-  const highlight = location.every((value, i) => Math.abs(value - view.center[i]) <= view.bound);
+  const probeInRegion = !inRegion || inRegion(location);
+  const highlight = probeInRegion && location.every((value, i) => Math.abs(value - view.center[i]) <= view.bound);
   let selectedFields;
 
   clip(plot);
@@ -311,12 +344,8 @@ function renderSampling() {
   ctx.fill();
   ctx.globalAlpha = 0.68;
   for (const {point, fields} of arrows) {
-    if (highlight && point[0] === location[0] && point[1] === location[1]) {
-      selectedFields = fields;
-      if (fieldsToDraw.length) continue;
-    }
-    const norm = Math.hypot(...fields.cfg);
-    if (norm > 1e-8) arrow(plot, point, fields.cfg.map(value => length * value / norm), flowColor);
+    if (highlight && point[0] === location[0] && point[1] === location[1]) selectedFields = fields;
+    else drawSamplingScores(plot, point, fields, fieldsToDraw, limit);
   }
   ctx.globalAlpha = 1;
   if (id !== null && state.trails && frame > 0) {
@@ -329,15 +358,15 @@ function renderSampling() {
   }
   marker(plot, location);
   const fields = selectedFields ?? query(location, effectiveSigma, state.target, state.w);
-  if (highlight) drawProbeScores(plot, location, fields, fieldsToDraw);
+  if (highlight) drawSamplingScores(plot, location, fields, fieldsToDraw, limit, true);
   ctx.restore();
-  $('field-view-caption').textContent = windows ? windows.length ? `Near particles · ${windows.length} ${windows.length === 1 ? 'box' : 'boxes'}`
-    : 'No particles in view' : 'Full grid · direction';
+  $('field-view-caption').textContent = useDensity ? `Density region · ≤ ${number(limit)} px` : 'Full grid · raw scores';
   $('particle-heading').textContent = id === null ? 'Free probe' : `Particle ${id + 1}`;
   $('particle-description').textContent = `· (x, y) = (${number(location[0])}, ${number(location[1])}) · w = ${state.w}`;
   $('probe-values').innerHTML = fieldsToDraw.map(name => {
-    const norm = number(Math.hypot(...probeScore(fields, name)));
-    return `<li style="--probe-color:${fieldColors[name]}">${scoreLabels[name]} <strong>${norm}</strong></li>`;
+    const norm = Math.hypot(...probeScore(fields, name));
+    const hidden = probeInRegion && norm <= limit ? '' : '<small>hidden</small>';
+    return `<li style="--probe-color:${fieldColors[name]}">${scoreLabels[name]} <strong>${number(norm)}</strong>${hidden}</li>`;
   }).join('');
 }
 
@@ -594,9 +623,7 @@ function connect() {
   }
   $('target-noise-control').hidden = Object.keys(targetProfiles).length === 0;
   for (const button of all('[data-field-view]')) button.addEventListener('click', () => {
-    state.fieldView = button.dataset.fieldView;
-    pressed('[data-field-view]', state.fieldView, 'fieldView');
-    renderSampling();
+    setFieldView(button.dataset.fieldView);
   });
   $('score-example').addEventListener('click', () => {
     setPlaying(false);
@@ -726,8 +753,8 @@ async function start() {
     manifest = m;
     targetProfiles = profiles;
     query = makeScoreQuery(d);
-    const values = await binary(m.contours.file, 2 * m.contours.side ** 2);
-    trees = cleanContours(values, m.contours);
+    cleanDensity = await binary(m.contours.file, 2 * m.contours.side ** 2);
+    trees = cleanContours(cleanDensity, m.contours);
     targetShapes.set(0, trees);
     $('component-count').textContent = (2 * m.dataset.componentsPerClass).toLocaleString() + ' Gaussian components';
     state.step = nearestNoiseStep(0.12);

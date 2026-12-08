@@ -71,12 +71,13 @@
               <span id="field-view-label">Field coverage</span>
               <div class="segments" role="group" aria-labelledby="field-view-label">
                 <button type="button" data-field-view="full" aria-pressed="true" aria-controls="guided">Full grid</button>
-                <button type="button" data-field-view="particles" aria-pressed="false" aria-controls="guided">Near particles</button>
+                <button type="button" data-field-view="density" aria-pressed="false" aria-controls="guided">Density region</button>
               </div>
+              <p id="density-field-status" class="field-status" role="status"></p>
             </div>
           </div>
           <div class="score-key">
-            <div class="score-definitions" role="group" aria-label="Score arrows at the selected point">
+            <div class="score-definitions" role="group" aria-label="Score fields">
               <button class="score-definition" type="button" data-overlay="unconditional" aria-pressed="false" aria-controls="guided" aria-labelledby="score-name-unconditional" aria-describedby="score-unconditional">
                 <span class="score-name" id="score-name-unconditional">Unconditional flow</span>
                 <span id="score-unconditional" data-tex="s_u=\nabla_x\log p_t(x)"></span>
@@ -96,7 +97,7 @@
             </div>
             <div class="score-rule">
               <span data-tex="\frac{dx}{dt}=-\tfrac12 s(x,t),\quad t\downarrow 0"></span>
-              <p>The small arrows show the current flow’s direction. Click a formula to show its full score arrow at the selected point.</p>
+              <p>Click a formula to toggle its score arrows. Density region follows the current noisy densities and hides arrows longer than 1.5 grid cells.</p>
             </div>
           </div>
           <p class="load-status" id="sampling-status" role="status">Loading sampling data…</p>
@@ -124,7 +125,7 @@
           <figure class="plot-card sampler-plot">
             <figcaption>
               <div><strong id="guided-title">CFG flow</strong><small id="guided-subtitle">Extrapolated score · Gaussian start</small></div>
-              <div class="sampler-figure-key"><span class="score-scale" id="field-view-caption">Full grid · direction</span><span class="value-tag accent" id="guided-label">w = 8</span></div>
+              <div class="sampler-figure-key"><span class="score-scale" id="field-view-caption">Full grid · raw scores</span><span class="value-tag accent" id="guided-label">w = 8</span></div>
             </figcaption>
             <div class="sampling-viewport">
               <canvas id="guided" tabindex="0" aria-label="Selected score flow trajectories. Use left and right arrows to select a particle." aria-describedby="sampling-plot-guide"></canvas>
@@ -133,7 +134,7 @@
           </figure>
           <div class="figure-note" id="sampling-plot-guide">
             <span id="sampling-density-guide">Orange outlines show the fixed target class density at t = 0.</span>
-            Drag a box to zoom or click a point to probe its score. Probe arrows use 1 score unit = 1 px.
+            Drag a box to zoom or click a point to probe its score. All arrows use 1 score unit = 1 px.
             <button type="button" id="score-example" aria-controls="guided">Example point</button>
             <p class="probe-readout"><strong id="particle-heading"></strong> <span id="particle-description"></span></p>
             <ul class="probe-values" id="probe-values" aria-label="Score magnitudes at the selected point"></ul>

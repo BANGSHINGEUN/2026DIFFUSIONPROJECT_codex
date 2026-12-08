@@ -50,8 +50,8 @@ def run(url, executable):
         expect(sampling.locator(".toolbar [data-overlay]")).to_have_count(0)
         expect(page.locator("#condition")).to_have_text("Nonzero residual detected")
         expect(sampling.locator("canvas")).to_have_count(1)
-        expect(sampling.locator("#field-view-caption")).to_have_text("Full grid · direction")
-        expect(sampling.locator("#sampling-plot-guide")).to_contain_text("Probe arrows use 1 score unit = 1 px.")
+        expect(sampling.locator("#field-view-caption")).to_have_text("Full grid · raw scores")
+        expect(sampling.locator("#sampling-plot-guide")).to_contain_text("All arrows use 1 score unit = 1 px.")
         guided = sampling.locator("#guided")
         bounds = guided.bounding_box()
         assert bounds["width"] > 700 and abs(bounds["width"] - bounds["height"]) < 1
@@ -332,29 +332,33 @@ def run(url, executable):
             np.testing.assert_allclose(delta(zoomed, color), delta(stronger, color), atol=1e-9)
         choose(sampling, "Fit view")
         highlighted_fields()
-        readout = text("#probe-values")
+        readout = page.locator("#probe-values strong").all_inner_texts()
         page.evaluate("window.fieldWindows.length = 0")
-        choose(sampling, "Near particles")
-        expect(sampling.get_by_role("button", name="Near particles")).to_have_attribute("aria-pressed", "true")
-        expect(sampling.locator("#field-view-caption")).to_contain_text("Near particles")
+        choose(sampling, "Density region")
+        expect(sampling.get_by_role("button", name="Density region")).to_have_attribute("aria-pressed", "true")
+        expect(sampling.locator("#field-view-caption")).to_contain_text("Density region")
         expect(noise).to_have_value("28")
-        assert text("#probe-values") == readout
-        boxes = page.evaluate("window.fieldWindows.splice(0)")
-        assert 2 <= len(boxes) <= 5
+        assert page.locator("#probe-values strong").all_inner_texts() == readout
+        expect(page.locator("#probe-values")).to_contain_text("hidden")
+        assert not page.evaluate("window.fieldWindows.length")
+        limit = float(re.search(r"≤ ([\d.]+) px", text("#field-view-caption")).group(1))
         vectors = page.evaluate("""window.plotStrokes.filter(({color, width, dashed}) =>
-          color === '#9865c4' && width < 2 && !dashed).map(({start, end}) => [start, end])""")
+          color === '#9865c4' && width < 2 && dashed).map(({start, end}) => [start, end])""")
         assert vectors
         for start, end in vectors:
-            assert np.linalg.norm(np.subtract(end, start)) <= 17 + 1e-9
-            assert any(all(x <= a <= x + dx and y <= b <= y + dy for a, b in [start, end])
-                       for x, y, dx, dy in boxes)
-        assert highlighted_fields() == stronger
+            assert np.linalg.norm(np.subtract(end, start)) <= limit + 0.1
+        assert "#9865c4" not in highlighted_fields()
         choose(sampling, "Final")
-        assert page.evaluate("window.fieldWindows.splice(0)") != boxes
+        final_count = page.evaluate("""window.plotStrokes.filter(({color, width, dashed}) =>
+          color === '#9865c4' && width < 2 && dashed).length""")
+        assert 0 < final_count < len(vectors)
         noise.fill("28")
-        page.evaluate("window.fieldWindows.length = window.plotStrokes.length = 0")
+        page.evaluate("window.plotStrokes.length = 0")
         choose(sampling, "Full grid")
         assert not page.evaluate("window.fieldWindows.length")
+        assert page.evaluate("""limit => window.plotStrokes.some(({color, width, dashed, start, end}) =>
+          color === '#9865c4' && width < 2 && dashed
+            && Math.hypot(end[0] - start[0], end[1] - start[1]) > limit)""", limit)
         expect(noise).to_have_value("28")
         assert highlighted_fields() == stronger
         choose(sampling, "CFG flow")
