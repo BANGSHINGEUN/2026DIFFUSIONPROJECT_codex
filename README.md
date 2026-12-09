@@ -2,7 +2,7 @@
 
 [Live visualization](https://bangshingeun.github.io/2026_diffusion_project/) · [Source code](https://github.com/BANGSHINGEUN/2026_diffusion_project)
 
-Stronger classifier-free guidance (CFG) can make individual samples match a prompt or class label more closely while reducing diversity across a batch. In the opening figure, the dogs become easier to recognize as malamutes, yet similar close-ups appear more often. The interactive 2D diffusion model lets you follow the same particles from noise to a tree and see how more of them reach the requested subtree while landing on fewer of its branches. [Introduction](https://bangshingeun.github.io/2026_diffusion_project/#introduction)
+This project explores how classifier-free guidance (CFG) steers diffusion samples and why making them match a condition more closely can reduce their diversity. The interactive 2D simulator models two fractal trees as a Gaussian mixture and shows how the score fields guide particles as noise falls. You can vary the condition and guidance strength while keeping the starting particles fixed, then compare how many reach the requested branches and how widely their endpoints spread. [Introduction](https://bangshingeun.github.io/2026_diffusion_project/#introduction)
 
 ## Try the simulation
 
