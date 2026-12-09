@@ -2,7 +2,7 @@
 
 [Live visualization](https://bangshingeun.github.io/2026_diffusion_project/) · [Source code](https://github.com/BANGSHINGEUN/2026_diffusion_project)
 
-The opening figure shows 16 samples of the same dog breed at each guidance strength. As the malamutes become easier to recognize, similar close-ups recur. This project explores that trade-off in a two-dimensional diffusion model where each sample can be followed from noise to a particular tree branch. [Introduction](https://bangshingeun.github.io/2026_diffusion_project/#introduction)
+Stronger classifier-free guidance (CFG) can make individual samples match a prompt or class label more closely while reducing diversity across a batch. In the opening figure, the dogs become easier to recognize as malamutes, yet similar close-ups appear more often. The interactive 2D diffusion model lets you follow the same particles from noise to a tree and see how more of them reach the requested subtree while landing on fewer of its branches. [Introduction](https://bangshingeun.github.io/2026_diffusion_project/#introduction)
 
 ## Try the simulation
 
