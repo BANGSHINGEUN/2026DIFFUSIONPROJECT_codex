@@ -30,6 +30,7 @@ h1 em{font-style:normal;color:var(--green)}
 .hero-links{margin-top:25px;display:flex;gap:23px;align-items:center;flex-wrap:wrap}
 .primary,.play{display:inline-flex;gap:13px;align-items:center;background:var(--green);color:white;border:1px solid var(--green);border-radius:6px;padding:10px 15px;font-weight:700;font-size:13px}
 .primary:hover,.play:hover{background:var(--deep)}
+#watch-run:disabled{opacity:.65;cursor:wait}
 .text-link{color:var(--green);font-size:13px;font-weight:750}
 .text-link:hover,.header-source:hover{text-decoration:underline}
 .hero-figure{border:1px solid #d9dccf;background:#f9f8ef;border-radius:11px;overflow:hidden}
@@ -52,6 +53,8 @@ h2{font:570 clamp(31px,4.15vw,55px)/1.05 var(--serif);color:var(--deep);letter-s
 .experiment-guide li::marker,.experiment-guide h3{font:750 16px/1.3 var(--sans);color:var(--deep)}
 .experiment-guide h3{display:inline}
 .experiment-guide p{font-size:14px;margin-top:5px}
+.experiment-guide strong{color:var(--deep)}
+.control-hint{margin:0 0 8px;color:var(--muted);font-size:13px}
 .more-comparisons summary,.plot-notes summary{padding:6px 0;width:fit-content}
 .more-comparisons ul,.plot-notes ul,.reading-guide{margin:4px 0 8px;padding-left:1.3em;color:var(--muted)}
 .more-comparisons li+li,.plot-notes li+li,.reading-guide li+li{margin-top:5px}

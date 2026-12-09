@@ -327,7 +327,7 @@ async function loadSampling() {
   selection = samplePlot = null;
   surface(sampleCanvas, 1);
   $('score-detail').hidden = true;
-  $('score-example').disabled = $('play-weight').disabled = true;
+  $('watch-run').disabled = $('score-example').disabled = $('play-weight').disabled = true;
   $('particle-heading').textContent = $('particle-description').textContent = $('sweep-readout').textContent = '';
   $('probe-values').replaceChildren();
   updateControls();
@@ -360,7 +360,7 @@ async function loadSampling() {
       state.sample.id = Math.max(0, firstVisible / 2);
     }
     samplingStatus('', false);
-    $('score-example').disabled = $('play-weight').disabled = false;
+    $('watch-run').disabled = $('score-example').disabled = $('play-weight').disabled = false;
     showWeight();
   } catch (error) {
     if (ticket !== samplingTicket) return;
@@ -933,11 +933,18 @@ function connect() {
     renderSampling();
   });
   $('play').addEventListener('click', () => { if (state.playing || selection?.trajectory) setPlaying(!state.playing); });
-  $('reset').addEventListener('click', () => {
+  function rewindSampling() {
     stopSweep();
     setPlaying(false);
     fitSamplingView();
     setStep(0);
+  }
+  $('reset').addEventListener('click', rewindSampling);
+  $('watch-run').addEventListener('click', () => {
+    rewindSampling();
+    $('play').scrollIntoView({block: 'start', behavior: 'instant'});
+    $('play').focus({preventScroll: true});
+    setPlaying(true);
   });
   $('fit-sampling-view').addEventListener('click', () => {
     state.autoZoom = $('zoom').checked = false;
