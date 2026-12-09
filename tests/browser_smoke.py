@@ -26,14 +26,11 @@ def run(url, executable):
         page.on("response", lambda response: errors.append(
             f"{response.status} {response.url}") if response.status >= 400 else None)
         page.goto(url, wait_until="networkidle")
-        sampling, distribution, consistency = [page.locator("#" + section)
-                                                for section in ("sampling", "distribution", "consistency")]
-        sections = [sampling, distribution, consistency]
+        sampling = page.locator("#sampling")
 
         def ready():
-            for section in sections:
-                expect(section.locator(".explorer")).to_have_attribute("aria-busy", "false")
-                expect(section.locator(".load-status")).to_be_empty()
+            expect(sampling.locator(".explorer")).to_have_attribute("aria-busy", "false")
+            expect(sampling.locator(".load-status")).to_be_empty()
 
         def choose(section, title):
             section.get_by_role("button", name=title, exact=True).click()
@@ -48,7 +45,6 @@ def run(url, executable):
         assert not page.evaluate("performance.getEntriesByType('resource').some(r => r.name.includes('density-A-8'))")
         condition = sampling.get_by_role("radiogroup", name="Tree condition")
         active_condition = condition.locator("input:checked")
-        diversity_condition = page.locator("#diversity-condition input:checked")
 
         def choose_condition(key, group=condition):
             group.locator(f'input[value="{key}"] + img').click()
@@ -79,14 +75,18 @@ def run(url, executable):
         arrow_counts = coverage_icons.evaluate_all("paths => paths.map(p => p.getAttribute('d').split('M').length - 1)")
         assert len(arrow_counts) == 2 and 0 < arrow_counts[1] < arrow_counts[0]
         choose_condition("A")
-        distribution.scroll_into_view_if_needed()
         ready()
         page.evaluate("window.scrollTo(0, 0)")
         expect(sampling.locator(".score-key .katex")).to_have_count(4)
         expect(sampling.locator(".score-key button[data-overlay]")).to_have_count(3)
         expect(sampling.get_by_role("button", name="Guidance", exact=True)).to_have_count(0)
         expect(sampling.locator(".toolbar [data-overlay]")).to_have_count(0)
-        expect(page.locator("#condition")).to_have_text("Nonzero residual detected")
+        expect(page.locator("main section")).to_have_count(1)
+        expect(page.locator("#diversity, #distribution, #consistency, #references")).to_have_count(0)
+        assert page.locator('a[href^="#"]').evaluate_all("links => links.every(a => document.getElementById(a.hash.slice(1)))")
+        metrics = page.evaluate("fetch('./data/conditions/comparison.json').then(r => r.json())")
+        tree = metrics["0.01"]["A"]
+        expect(page.locator("#sweep-readout")).to_contain_text(f"{tree['8']['effective']:.2f} effective groups at w = 8 ({tree['1']['effective']:.2f} at w = 1)")
         expect(sampling.locator("canvas")).to_have_count(1)
         expect(sampling.get_by_role("button", name="Density region", exact=True)).to_have_attribute("aria-pressed", "true")
         expect(sampling.locator("#field-view-caption")).to_contain_text("Density region · mask at step")
@@ -100,9 +100,8 @@ def run(url, executable):
         detail = sampling.locator(".sampling-viewport #score-detail")
         expect(detail).to_be_hidden()
         expect(sampling.locator("[data-field-view]")).to_have_count(2)
-        for section in [*sections, page.locator("#diversity")]:
-            expect(section.locator("[data-control=strength]")).to_have_attribute("step", "0.001")
-            expect(section.locator("[data-control=strength]")).to_have_attribute("max", "16")
+        expect(sampling.locator("[data-control=strength]")).to_have_attribute("step", "0.001")
+        expect(sampling.locator("[data-control=strength]")).to_have_attribute("max", "16")
         assert sampling.locator("[data-target-sigma]").all_text_contents() == ["0.01", "0.02", "0.04", "0.08", "0.16", "0.32"]
         auto = sampling.get_by_role("checkbox", name="Auto zoom")
         expect(auto).not_to_be_checked()
@@ -168,7 +167,6 @@ def run(url, executable):
           };
         }""")
         expect(sampling.get_by_role("checkbox", name="Selected particle paths")).to_have_count(0)
-        expect(sampling.locator("#path-legend")).to_be_hidden()
         expect(all_paths).to_have_attribute("aria-pressed", "false")
         all_paths.click()
         strokes = page.evaluate("window.plotStrokes.splice(0).filter(s => s.segments === 64)")
@@ -200,8 +198,6 @@ def run(url, executable):
                                    [width / 2 + x * unit, height / 2 - y * unit], atol=1)
         all_paths.click()
         assert not page.evaluate("window.plotStrokes.splice(0).some(s => s.width < 1 && s.segments === 64)")
-        expect(page.locator("#condition")).to_contain_text("R ≡ 0")
-        expect(page.locator("#fp-value")).to_have_text("0")
         choose(sampling, "Reset")
         assert "t = 1" in text("#sampling-noise")
         assert "step 0/" in text("#sampling-noise")
@@ -238,41 +234,14 @@ def run(url, executable):
         assert text("#particle-heading") == "Particle 4"
         choose_condition("subtree")
         ready()
-        strength(consistency, 0)
+        strength(sampling, 0)
         ready()
         expect(page.locator("#guided-title")).to_have_text("Unconditional flow")
-        expect(page.locator("#condition")).to_contain_text("R ≡ 0")
-        for section in sections:
-            if section is sampling:
-                expect(active_condition).to_have_value("subtree")
-            else:
-                expect(section.get_by_role("button", name="Class B")).to_have_count(0)
-            expect(section.locator("[data-control=strength]")).to_have_value("0")
-        strength(consistency, 4)
-        ready()
-        slider = page.locator("#distribution-frame")
-        slider.focus()
-        page.keyboard.press("End")
-        assert page.locator("#consistency-frame").input_value() == slider.input_value()
-        expect(page.locator("#condition")).to_have_text("Nonzero residual detected")
-        assert float(text("#js-value").split()[0]) > 0.1
-        choose(consistency, "Density-weighted F")
-        expect(page.locator("#residual-subtitle")).to_contain_text("density-weighted")
-        coordinate = text("#fp-point")
-        page.locator("#residual").focus()
-        page.keyboard.press("ArrowUp")
-        assert text("#fp-point") != coordinate
-        canvas = page.locator("#magnitude")
-        canvas.click(position={"x": canvas.bounding_box()["width"] / 2 + 20, "y": 100})
-        assert text("#fp-point") != coordinate
-        assert "Tilted log-density" in text("#fp-values")
-        page.get_by_label("Clean contours").check()
-        page.locator("#js-chart svg rect").click(position={"x": 40, "y": 20})
-        assert int(slider.input_value()) < 10
+        expect(active_condition).to_have_value("subtree")
 
         # Rapid updates should leave fields and readouts keyed to the latest settings.
         for w in (0.5, 8, 2):
-            strength(distribution, w)
+            strength(sampling, w)
         ready()
         expect(page.locator("#guided-label")).to_have_text("w = 2")
         assert "w = 2" in text("#particle-description")
@@ -296,54 +265,10 @@ def run(url, executable):
             np.testing.assert_allclose([js["logConditional"], js["logUnconditional"]],
                                        [c[0, 0], u[0]], atol=1e-9)
 
-        diversity = page.locator("#diversity")
-        choose_condition("A", diversity.get_by_role("radiogroup", name="Tree condition"))
-        strength(diversity, 8)
-        ready()
-        expect(diversity.locator("#diversity-effective")).to_have_text("5.64 → 3.08")
-        expect(diversity.locator("#diversity-probability")).to_have_text("69.2% → 98.8%")
-        expect(diversity.locator("#branch-report")).to_contain_text("454 of the 454")
-        expect(diversity.locator("#branch-map")).to_have_attribute("aria-label", "Trunk highlighted on Tree A")
+        choose_condition("A")
         choose(sampling, "0.02")
+        strength(sampling, 1)
         ready()
-        choose(diversity, "Trace a redirected particle")
-        ready()
-        expect(sampling.get_by_role("button", name="0.02", exact=True)).to_have_attribute("aria-pressed", "true")
-        stats = page.evaluate("fetch('./data/target-noise/diversity-0.02.json').then(r=>r.json()).then(d=>d.classes.A)")
-        profile = stats["profiles"]["8"]
-        destination = int(np.argmax(profile["moves"][0]))
-        traced_id = profile["examples"][0][destination]
-        expect(page.locator("#particle-heading")).to_have_text(f"Particle {traced_id + 1}")
-        expect(page.locator("#sampling-noise")).to_contain_text("t = 0")
-        expect(sampling.get_by_role("button", name="Full grid", exact=True)).to_have_attribute("aria-pressed", "true")
-        expect(detail).to_be_visible()
-        expect(page.locator('#path-legend [data-path-weight="1"]')).to_have_text("w = 1 ends in Trunk")
-        expect(page.locator("#path-legend [data-path-weight]")).to_have_count(7)
-        expect(page.locator('#path-legend [data-path-weight="8"]')).to_have_text("w = 8 ends in " + stats["branches"][destination]["label"])
-        page.evaluate("window.plotStrokes.length = 0")
-        sampling.locator("#sampling-frame").fill("15")
-        expect(page.locator("#path-probability")).to_contain_text(re.compile(r"[0-9.]+% at w = 1 · [0-9.]+% at w = 8"))
-        trails = page.evaluate("window.plotStrokes.splice(0).filter(s => s.segments === 15 && s.width >= 1.7)")
-        assert len(trails) == 7 and len({s["color"] for s in trails}) == 7
-        assert len({tuple(s["start"]) for s in trails}) == 1
-        assert len({tuple(s["last"]) for s in trails}) == 7 and trails[-1]["width"] == 3
-        all_paths.click()
-        paths = page.evaluate("window.plotStrokes.splice(0).filter(s => s.width < 1 && s.segments === 15)")
-        assert len(paths) == 1200 and any(p["start"] == trails[-1]["start"] and p["last"] == trails[-1]["last"] for p in paths)
-        choose(sampling, "Reset")
-        assert not page.evaluate("window.plotStrokes.splice(0).some(s => Math.abs(s.width - .8) < 1e-5)")
-        all_paths.click()
-        choose(sampling, "Full grid")
-        choose(diversity, "Left → right")
-        expect(diversity.locator("#branch-map")).to_have_attribute("aria-label", "Left → right highlighted on Tree A")
-        trend_area = diversity.locator("#diversity-chart svg rect")
-        trend_area.click(position={"x": trend_area.bounding_box()["width"] * (0.5 / 16), "y": 20})
-        ready()
-        expect(sampling.locator("[data-control=strength]")).to_have_value("0.5")
-        expect(diversity.locator("#diversity-effective")).to_have_text(f'{stats["profiles"]["1"]["effective"]:.2f} → {stats["profiles"]["0.5"]["effective"]:.2f}')
-        strength(diversity, 1)
-        ready()
-        expect(diversity.locator("#trace-branch")).to_be_hidden()
 
         # Take over the moving auto camera and zoom around an off-center cursor.
         auto.check()
@@ -403,7 +328,6 @@ def run(url, executable):
         noise = sampling.get_by_role("slider", name="Sampling time")
         final_frame = noise.input_value()
         original = guided.evaluate("canvas => canvas.toDataURL()")
-        js_value = text("#js-value")
 
         def target_outlines():
             return page.evaluate("""window.plotStrokes.filter(({color}) => color.startsWith('rgba(166, 89, 54,'))
@@ -417,7 +341,6 @@ def run(url, executable):
         expect(noise).to_have_value(final_frame)
         expect(sampling.locator("#sampling-density-guide")).to_contain_text("at the chosen target noise")
         expect(sampling.get_by_role("button", name="0.16", exact=True)).to_have_attribute("aria-pressed", "true")
-        assert text("#js-value") == js_value
         assert guided.evaluate("canvas => canvas.toDataURL()") != original
         blurred_outlines = target_outlines()
         assert len(blurred_outlines) == 3 and blurred_outlines != clean_outlines
@@ -644,7 +567,6 @@ def run(url, executable):
         page.evaluate("window.plotStrokes.length = 0")
         guided.click(position={"x": x, "y": y})
         expect(detail).to_be_visible()
-        expect(page.locator("#path-legend")).to_be_hidden()
         expect(page.locator("#probe-values strong")).to_have_count(3)
         expect(page.locator("#probe-values small")).to_have_count(0)
         placed = highlighted_fields()
@@ -771,7 +693,6 @@ def run(url, executable):
         assert np.max(abs(lower[:, 1] - upper[:, 1])) > 1
         expect(page.locator("#guided-label")).to_have_text("w = 1.237")
         expect(page.locator("#sweep-readout")).to_contain_text("w = 1.25")
-        expect(page.locator("#distribution-measurement")).to_contain_text("measured w = 1")
         all_paths.click()
         playback = sampling.locator("#play-weight")
         page.evaluate("window.plotStrokes.length = 0")
@@ -810,12 +731,11 @@ def run(url, executable):
         ready()
         high_noise_cards = thumbnails.evaluate_all("cards => cards.map(card => card.src)")
         assert len(high_noise_cards) == 8 and all(a != b for a, b in zip(low_noise_cards, high_noise_cards))
-        expect(page.locator("#diversity [data-preview-noise]")).to_contain_text("0.32")
+        expect(sampling.locator("[data-preview-noise]")).to_contain_text("0.32")
         paths8 = displayed_paths(8)
         paths16 = displayed_paths(16)
         np.testing.assert_allclose(paths8[:, 0], paths16[:, 0], atol=1e-8)
         assert np.max(abs(paths16[:, 1] - paths8[:, 1])) > 1
-        expect(page.locator("#distribution-measurement")).to_contain_text("measured w = 16")
         expect(page.locator("#sweep-readout")).to_contain_text("at w = 16")
 
         # All paths advance to actual intermediate positions at a fractional playhead.
@@ -884,10 +804,10 @@ def run(url, executable):
         ready()
         choose(sampling, "Final")
         expect(page.locator("#condition-size")).to_contain_text("254 of 254")
-        expect(page.locator("#diversity-probability")).to_have_text("100.0% → 100.0%")
         fixed = displayed_paths(0)
         np.testing.assert_array_equal(fixed, displayed_paths(16))
-        expect(page.locator("#condition-rows tr")).to_have_count(8)
+        value = metrics["0.32"]["all"]["1"]["effective"]
+        expect(sampling.locator("#sweep-readout")).to_contain_text(f"{value:.2f} effective groups at w = 16 ({value:.2f} at w = 1)")
         assert condition.get_by_role('radio').evaluate_all('items => items.map(x => x.value)') == [
             'all','A','subtree','root-to-tip','thick-root','slender-stems','core','edge']
         choose(sampling, "0.01")
@@ -951,7 +871,6 @@ def run(url, executable):
             else:
                 expect(shading).to_be_hidden()
             check_density_palette()
-            expect(diversity_condition).to_have_value(key)
             expect(condition.locator("input:checked + img")).to_have_attribute("data-preview", key)
             choose(sampling, "Density region")
             expect(page.locator("#field-view-caption")).to_contain_text("Density region")
@@ -960,9 +879,8 @@ def run(url, executable):
                 expect(page.locator("#condition-size")).to_contain_text("64 of 127")
             if key in ("core","edge"):
                 expect(page.locator("#condition-size")).to_contain_text("50%")
-                expect(page.locator("#branch-rows tr")).to_have_count(14)
-                expect(page.locator("#condition-outcome-current")).to_contain_text("centerline offset")
-        page.locator("#condition-rows").get_by_role("button", name="A · Root-to-tip path").click()
+                expect(sampling.locator("#sweep-readout")).to_contain_text("Mean centerline offset")
+        choose_condition("root-to-tip")
         ready()
         expect(active_condition).to_have_value("root-to-tip")
         # Sample the rendered fills independently of arrows and particle trails.
@@ -972,7 +890,6 @@ def run(url, executable):
         auto.uncheck()
         choose(sampling, "Reset")
         choose(sampling, "Final")
-        expect(sampling.locator("#path-legend")).to_be_hidden()
         if all_paths.get_attribute("aria-pressed") == "true":
             all_paths.click()
         strength(sampling, 0)
@@ -1118,7 +1035,6 @@ def run(url, executable):
         ready()
         expect(page.locator("#sweep-readout")).to_contain_text("Slender stems")
         expect(page.locator("#condition-explanation")).to_contain_text("below")
-        expect(diversity_condition).to_have_value("slender-stems")
 
         # A manifest that still lists a retired weight must not interrupt startup.
         def serve_extra_preset(route):
@@ -1131,7 +1047,6 @@ def run(url, executable):
         page.set_viewport_size({"width": 390, "height": 844})
         page.reload(wait_until="networkidle")
         expect(sampling.locator("#sampling-strength")).to_have_value("8")
-        distribution.scroll_into_view_if_needed()
         ready()
         assert page.evaluate("document.documentElement.scrollWidth <= innerWidth")
         expect(sampling.locator("canvas")).to_have_count(1)
@@ -1156,9 +1071,7 @@ def run(url, executable):
         ready()
         active_condition.press("ArrowRight")
         expect(active_condition).to_have_value("edge")
-        expect(diversity_condition).to_have_value("edge")
         ready()
-        assert diversity.locator(".branch-table").evaluate("el => el.scrollWidth <= el.clientWidth")
         assert page.locator("#hero-plot").is_visible()
         page.goto(urljoin(url, "?condition=all&trajectories=all#guided-title"), wait_until="networkidle")
         expect(active_condition).to_have_value("all")
@@ -1171,7 +1084,7 @@ def run(url, executable):
         expect(all_paths).to_have_attribute("aria-pressed", "false")
         assert not errors, errors
         browser.close()
-    print("Chromium passed desktop/mobile, controls, synchronization, SVG/Canvas rendering and Python–JS parity")
+    print("Chromium passed desktop/mobile, sampling controls, endpoint diversity, SVG/Canvas rendering and Python–JS parity")
 
 
 if __name__ == "__main__":

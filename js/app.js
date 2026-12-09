@@ -1,10 +1,9 @@
 import {conditionDensityPainter, withSegmentFootprints} from './condition-geometry.js?v=29';
-import {conditionControls, conditionMeasure} from './conditions.js?v=32';
+import {conditionControls, conditionMeasure} from './conditions.js?v=33';
 import {unpackSweep} from './sweep.js?v=23';
 import {makeScoreQuery, unpackConditionModel} from './math.js?v=23';
-import {makeDiversity} from './diversity.js?v=27';
-import {arrow, autoSamplingView, chart, cleanContours, clip, connectScoreTips, colorbar, densityOutlineTest, densityFieldMask, drawFieldGrid, drawTrees,
-  fieldColors, fieldGrid, grid, heatmap, marker, number, samplingDensityAt, scoreHead, surface} from './plots.js?v=29';
+import {arrow, autoSamplingView, cleanContours, clip, connectScoreTips, densityOutlineTest, densityFieldMask, drawFieldGrid, drawTrees,
+  fieldColors, fieldGrid, grid, marker, number, samplingDensityAt, scoreHead, surface} from './plots.js?v=29';
 
 const $ = id => document.getElementById(id);
 const all = selector => [...document.querySelectorAll(selector)];
@@ -47,38 +46,25 @@ function binary(name, length) {
 }
 
 const state = {
-  target: 'A', condition: 'A', w: 8, targetSigma: 0.01, step: 68, playing: false,
+  condition: 'A', w: 8, targetSigma: 0.01, step: 68, playing: false,
   overlays: new Set(['cfg']),
   fieldView: 'density', scoreDetailOpen: false,
-  sample: {id: null, point: null}, fpPoint: [0, 0], residual: 'normalized',
+  sample: {id: null, point: null},
   allTrajectories: true, autoZoom: false, magnification: 1, region: null,
 };
 
 const sampleCanvas = $('guided');
 const cohortColors = {'A left': '#2866a5', 'A right': '#ae4585', 'B left': '#128574', 'B right': '#ad8016'};
-const activeStyle = {color: '#193f53', dash: []};
-const pathStyles = {
-  0: {color: '#79534a', dash: [3, 3]}, 0.5: {color: '#aa741d', dash: []},
-  1: {color: fieldColors.conditional, dash: [5, 4]}, 2: {color: '#107d88', dash: []},
-  4: {color: '#8156a1', dash: []}, 8: {color: '#245995', dash: []}, 16: {color: '#923b66', dash: []},
-};
 const scoreFields = Object.keys(fieldColors);
 const maskLagFrames = 3;
 const msPerSavedFrame = 80;
 const msPerGuidanceUnit = 880;
 const plotUnitsPerScore = 0.004;
 const scoreLabels = {unconditional: 'Unconditional', conditional: 'Conditional', cfg: 'CFG'};
-const fpPlots = [];
-const plotsBySection = {
-  sampling: [sampleCanvas],
-  distribution: [$('tilt'), $('actual'), $('difference')],
-  consistency: [$('magnitude'), $('residual')],
-};
-let manifest, targetProfiles, query, trees, selection, comparison, diversity, pending = 0, samplingTicket = 0, activePlotFrame = -1;
+let manifest, targetProfiles, query, trees, selection, endpointMetrics, samplingTicket = 0;
 let samplingDensityFrames, conditions, conditionUI;
 const targetDensities = new Map();
 const samplingContourCache = new Map();
-let compareRequested = false;
 const scoreCache = new Map();
 let resizeRequest, playbackRequest, fullSamplingView, samplePlot;
 let regionDrag, sweepRequest;
@@ -109,12 +95,7 @@ function chooseCondition(id) {
     history.replaceState(null, '', url);
   }
   conditionUI.select(id);
-  refreshComparison();
   loadSampling();
-}
-
-function tag(w = state.w) {
-  return state.target + '-' + w;
 }
 
 function closest(frames, step) {
@@ -144,32 +125,21 @@ function pressed(selector, value, key) {
   all(selector).forEach(button => button.setAttribute('aria-pressed', button.dataset[key] === String(value)));
 }
 
-function status(section, message, busy) {
-  $(section + '-status').textContent = message;
-  $(section + '-explorer').setAttribute('aria-busy', String(busy));
+function samplingStatus(message, busy) {
+  $('sampling-status').textContent = message;
+  $('sampling-explorer').setAttribute('aria-busy', String(busy));
 }
 
 function updateControls() {
-  const measurements = conditionProfile().weights;
-  const branchW = measurements[closest(measurements, state.w)];
-  const diagnosticIndex = closest(manifest.presets, state.w);
-  for (const name of ['sampling', 'diversity', 'distribution', 'consistency']) {
-    $(name + '-strength').value = state.w;
-    $(name + '-strength').setAttribute('aria-valuetext', 'w = ' + state.w);
-    $(name + '-weight').value = state.w;
-    if (name === 'diversity') {
-      $('diversity-measurement').textContent = `Branch counts at w = ${branchW} · target σ = ${state.targetSigma}`;
-    } else if (name !== 'sampling') {
-      $(name + '-measurement').textContent = `Nearest measured w = ${manifest.presets[diagnosticIndex]} · target σ = 0 · Tree ${state.target} (all branches)`;
-    }
-  }
+  $('sampling-strength').value = state.w;
+  $('sampling-strength').setAttribute('aria-valuetext', 'w = ' + state.w);
+  $('sampling-weight').value = state.w;
   $('guided-label').textContent = `w = ${state.w}`;
   $('guided-title').textContent = state.w === 0 ? 'Unconditional flow'
     : state.w === 1 ? 'Conditional flow' : 'CFG flow';
   $('guided-subtitle').textContent = state.w === 1 ? (conditions.events[state.condition].model ? 'Conditional score · Gaussian start' : 'Exact conditional score · Gaussian start')
     : state.w === 0 ? 'Unconditional score · Gaussian start' : state.w < 1 ? 'Interpolated score · Gaussian start' : 'Extrapolated score · Gaussian start';
   const i = samplingFrame();
-  const j = closest(manifest.comparisonFrames, state.step);
   $('sampling-frame').value = i;
   const saved = number(state.step);
   const sigma = valueAt(manifest.noise, state.step), time = number(sigma ** 2);
@@ -197,24 +167,21 @@ function updateControls() {
     ? 'All strengths share these Gaussian starting points. Orange outlines show the noisy density of the selected condition.'
     : sigma === 0 ? 'Orange outlines show the density of the selected condition at the chosen target noise. Sampling ends here. The arrows show the endpoint scores.'
       : 'Orange outlines show the density of the selected condition at the current noise level.';
-  for (const name of ['distribution', 'consistency']) {
-    $(name + '-frame').value = j;
-    $(name + '-frame').setAttribute('aria-valuetext', 'Noise sigma ' + number(manifest.noise[manifest.comparisonFrames[j]]));
-    $(name + '-noise').value = `σ = ${number(manifest.noise[manifest.comparisonFrames[j]])}`;
-  }
 }
 
 function showWeight() {
   updateControls();
   if (!selection?.samplePath) return;
-  const {byWeight, scratch, weights, stats} = selection;
-  selection.trajectory = byWeight.get(state.w) ?? selection.samplePath(state.w, scratch);
+  const {scratch, weights, stats, fixedPath} = selection;
+  selection.trajectory = fixedPath ?? selection.samplePath(state.w, scratch);
   const measured = weights[closest(weights, state.w)];
   const event = conditions.events[state.condition], profile = stats.classes[state.condition].profiles[measured];
   const measure = conditionMeasure(event, profile, stats.particles, stats.classes[state.condition].targetGroups);
-  $('sweep-readout').textContent = `${event.title} · ${measure || (profile.effective?.toFixed(2) ?? '—') + ' effective groups within the condition'} at w = ${measured}`;
-  diversity.update(stats, weights, state.condition, measured, state.targetSigma, conditions.events[state.condition]);
-  conditionUI.compare(state.targetSigma, state.w);
+  const groups = endpointMetrics[state.targetSigma][state.condition];
+  const effective = groups[measured].effective.toFixed(2);
+  const baseline = measured === 1 ? '' : ` (${groups[1].effective.toFixed(2)} at w = 1)`;
+  const diversity = `Endpoint diversity · ${effective} effective groups at w = ${measured}${baseline}`;
+  $('sweep-readout').textContent = [event.title, diversity, measure].filter(Boolean).join(' · ');
   renderSampling();
 }
 
@@ -223,7 +190,6 @@ function selectWeight(w) {
   setPlaying(false);
   state.w = w;
   showWeight();
-  refreshComparison();
 }
 
 function updatePlayButton(id, axis, active) {
@@ -260,52 +226,10 @@ function toggleSweep() {
     const w = Math.min(maximum, from + Math.max(0, now - start) / msPerGuidanceUnit);
     state.w = Math.round(w * 1000) / 1000;
     showWeight();
-    refreshComparison();
     if (w < maximum) sweepRequest = requestAnimationFrame(tick);
     else stopSweep();
   }
   tick(start);
-}
-
-function loadMaps(ready, ticket) {
-  const compareSections = ['distribution', 'consistency'];
-  const length = manifest.comparisonFrames.length * manifest.grid ** 2;
-  for (const name of compareSections) {
-    status(name, `Loading class ${ready.target} · w = ${ready.w}…`, true);
-  }
-  return Promise.all([binary(ready.chosen.density, 3 * length),
-    binary(manifest.common[ready.target].magnitude, length)])
-    .then(([density, magnitude]) => {
-      if (ticket !== pending) return;
-      Object.assign(ready, {density, magnitude});
-      for (const name of compareSections) status(name, '', false);
-      renderComparison(true);
-    }).catch(error => {
-      if (ticket !== pending) return;
-      ready.failed = true;
-      for (const name of compareSections) {
-        status(name, `Could not load data. Select the preset again to retry. ${error.message}`, false);
-      }
-    });
-}
-
-function refreshComparison() {
-  const target = state.target, w = manifest.presets[closest(manifest.presets, state.w)];
-  if (comparison?.target === target && comparison.w === w && !comparison.failed) return;
-  const ticket = ++pending;
-  const ready = {chosen: manifest.datasets[tag(w)], target, w};
-  comparison = ready;
-  updateControls();
-  activePlotFrame = -1;
-
-  fpPlots.length = 0;
-  for (const name of ['distribution', 'consistency']) {
-    for (const canvas of plotsBySection[name]) surface(canvas, 1);
-  }
-  for (const id of ['js-chart', 'fp-chart', 'fp-values', 'fp-point', 'condition', 'baseline-note', 'tilt-color', 'actual-color',
-    'difference-color', 'magnitude-color', 'residual-color']) $(id).replaceChildren();
-  $('js-value').value = $('fp-value').value = '—';
-  if (compareRequested) loadMaps(ready, ticket);
 }
 
 function sweepPaths(profile, target) {
@@ -402,15 +326,12 @@ async function loadSampling() {
   clearRegionDrag();
   selection = samplePlot = null;
   surface(sampleCanvas, 1);
-  $('score-detail').hidden = $('path-legend').hidden = $('path-probability').hidden = true;
+  $('score-detail').hidden = true;
   $('score-example').disabled = $('play-weight').disabled = true;
   $('particle-heading').textContent = $('particle-description').textContent = $('sweep-readout').textContent = '';
   $('probe-values').replaceChildren();
-  diversity.setReady(false);
-  $('diversity').querySelector('.diversity-content').hidden = true;
-  $('diversity-status').textContent = 'Loading branch statistics…';
   updateControls();
-  status('sampling', `Loading trajectories · target σ = ${spread} · ${event.title}…`, true);
+  samplingStatus(`Loading trajectories · target σ = ${spread} · ${event.title}…`, true);
   try {
     const [samplePath, densityFrames, stats, cohorts] = await Promise.all([
       sweepPaths(profile, target),
@@ -421,47 +342,30 @@ async function loadSampling() {
     ]);
     if (ticket !== samplingTicket) return;
     const fixedPath = target === 'all' ? samplePath(0) : null;
-    const byWeight = new Map(manifest.presets.map(w => [w, fixedPath ?? samplePath(w)]));
     const scratch = new Float32Array(manifest.displayFrames.length * manifest.particles * 2);
     const summary = stats.classes[target];
     if (target === 'all' && !summary.profiles[0]) {
       summary.profiles = Object.fromEntries(profile.weights.map(w => [w, summary.profiles[1]]));
     }
     selection = {
-      samplePath, scratch, framePoints: new Float32Array(2 * manifest.particles), byWeight,
+      samplePath, scratch, framePoints: new Float32Array(2 * manifest.particles), fixedPath,
       weights: profile.weights, densityFrames, spread, stats, cohorts,
       paintDensity: conditionDensityPainter(event, conditions.geometry), layer: 'A',
     };
     if (state.sample.id === null && state.sample.point === null) {
       const {bound} = fullSamplingView;
-      const reference = byWeight.get(1);
+      const reference = fixedPath ?? samplePath(1, scratch);
       const firstVisible = reference.subarray(0, 2 * manifest.particles).findIndex((x, i) =>
         i % 2 === 0 && Math.abs(x) < bound && Math.abs(reference[i + 1]) < bound);
       state.sample.id = Math.max(0, firstVisible / 2);
     }
-    status('sampling', '', false);
+    samplingStatus('', false);
     $('score-example').disabled = $('play-weight').disabled = false;
-    $('diversity-status').textContent = '';
-    $('diversity').querySelector('.diversity-content').hidden = false;
-    diversity.setReady(true);
     showWeight();
   } catch (error) {
     if (ticket !== samplingTicket) return;
-    $('diversity-status').textContent = 'Select the target noise again to retry.';
-    status('sampling', `Could not load data. Select the target noise again to retry. ${error.message}`, false);
+    samplingStatus(`Could not load data. Select the target noise again to retry. ${error.message}`, false);
   }
-}
-
-function traceParticle({id, from, to}) {
-  if (!selection?.trajectory) return;
-  const weights = selection.weights;
-  selectWeight(weights[closest(weights, state.w)]);
-  state.sample = {id, point: null, transition: {condition: state.condition, w: state.w, spread: state.targetSigma, from, to}};
-  state.scoreDetailOpen = true;
-  fitSamplingView(pathView([...selection.byWeight.values(), selection.trajectory], id));
-  setStep(manifest.displayFrames.at(-1));
-  sampleCanvas.focus({preventScroll: true});
-  sampleCanvas.scrollIntoView({block: 'center'});
 }
 
 function positions(values, frame, index) {
@@ -525,71 +429,6 @@ function tracePath(plot, values, frame, particle) {
     ctx.lineTo(x(px), y(py));
   }
   ctx.stroke();
-}
-
-function pathView(trajectories, particle) {
-  let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
-  for (const values of trajectories) {
-    for (let i = 2 * particle; i < values.length; i += 2 * manifest.particles) {
-      minX = Math.min(minX, values[i]);
-      maxX = Math.max(maxX, values[i]);
-      minY = Math.min(minY, values[i + 1]);
-      maxY = Math.max(maxY, values[i + 1]);
-    }
-  }
-  return {center: [(minX + maxX) / 2, (minY + maxY) / 2], bound: 0.58 * Math.max(maxX - minX, maxY - minY, 0.1)};
-}
-
-function drawSelectedPaths(plot, frame, id) {
-  const {ctx, x, y} = plot;
-  ctx.lineCap = ctx.lineJoin = 'round';
-  const order = manifest.presets.filter(w => w !== state.w).concat(state.w);
-  for (const w of order) {
-    const path = w === state.w ? selection.trajectory : selection.byWeight.get(w);
-    const {color, dash} = pathStyles[w] ?? activeStyle;
-    ctx.strokeStyle = color;
-    ctx.lineWidth = w === state.w ? 3 : 1.8;
-    ctx.setLineDash(dash);
-    tracePath(plot, path, frame, id);
-    const [px, py] = positions(path, frame, id);
-    ctx.beginPath();
-    ctx.arc(x(px), y(py), 2.8, 0, 2 * Math.PI);
-    ctx.fillStyle = color;
-    ctx.fill();
-  }
-  ctx.setLineDash([]);
-  const [sx, sy] = positions(selection.trajectory, 0, id);
-  const px = x(sx), py = y(sy);
-  ctx.fillStyle = '#254536';
-  ctx.fillRect(px - 2.5, py - 2.5, 5, 5);
-  ctx.font = '600 10px "DM Sans", sans-serif';
-  ctx.textAlign = 'left';
-  ctx.textBaseline = 'bottom';
-  ctx.strokeStyle = '#fffefa';
-  ctx.lineWidth = 3;
-  ctx.strokeText('Start', px + 5, py - 1);
-  ctx.fillText('Start', px + 5, py - 1);
-}
-
-function updatePathLegend(frame, fields, sigma) {
-  const {id, transition} = state.sample;
-  $('path-legend').hidden = !transition;
-  const readout = $('path-probability');
-  readout.hidden = !transition || !state.scoreDetailOpen || state.w === 1;
-  if (!transition) return;
-  const hasEndpoints = transition.spread === selection.spread && transition.condition === state.condition && transition.w === state.w;
-  for (const entry of $('path-legend').children) {
-    const current = entry.id === 'active-path-entry';
-    entry.hidden = current && Object.hasOwn(pathStyles, state.w);
-    const w = current ? state.w : Number(entry.dataset.pathWeight);
-    const branch = hasEndpoints && (w === 1 ? transition.from : w === state.w ? transition.to : null);
-    entry.textContent = branch ? `w = ${w} ends in ${branch}` : `w = ${w}`;
-    entry.setAttribute('aria-current', String(!entry.hidden && w === state.w));
-  }
-  if (readout.hidden) return;
-  const reference = query(positions(selection.byWeight.get(1), frame, id), sigma, state.condition, 1);
-  const percent = value => (100 * value).toFixed(1) + '%';
-  readout.textContent = `Condition probability P(${conditions.events[state.condition].title} | xₜ) at this step · ${percent(reference.posterior)} at w = 1 · ${percent(fields.posterior)} at w = ${state.w}`;
 }
 
 function gridScoreNames(plot, point, fields, names, limit, clearSegment, scale, compact) {
@@ -803,7 +642,6 @@ function renderSampling() {
   }
   if (useDensity) ctx.restore();
   ctx.globalAlpha = 1;
-  if (state.sample.transition && frame > 0) drawSelectedPaths(plot, frame, id);
   marker(plot, location);
   const fields = selectedFields ?? query(location, effectiveSigma, state.condition, state.w);
   const detail = $('score-detail');
@@ -834,7 +672,6 @@ function renderSampling() {
   }
   ctx.restore();
   $('field-view-caption').textContent = useDensity ? `Density region · mask at step ${number(valueAt(manifest.displayFrames, maskFrame))} · ${lattice.xs.length} × ${lattice.ys.length} grid · ${number(fieldScale)} px/unit · raw cutoff ≤ ${number(limit)} units` : `Full grid · ${plotUnitsPerScore} plot units per score unit`;
-  updatePathLegend(frame, fields, effectiveSigma);
   $('particle-heading').textContent = id === null ? 'Pinned point' : `Particle ${id + 1}`;
   $('particle-description').textContent = `· (x, y) = (${number(location[0])}, ${number(location[1])}) · w = ${state.w}`;
   if (pinned) $('particle-description').textContent += ` · Point scale ${plotUnitsPerScore} plot units per score unit`;
@@ -850,7 +687,7 @@ function setFieldView(view) {
   pressed('[data-field-view]', view, 'fieldView');
   const guides = {
     full: 'Full grid keeps each arrow tip at the same plot coordinates as you zoom. The grid expands with the view and adds midpoints at 1.5×, 3×, 6× and 12× zoom.',
-    density: `Grid points use the selected condition’s 95% density region from up to ${maskLagFrames} saved frames earlier. The spacing changes gradually from 1× to 2×. At higher zoom, new arrows fade in between existing ones. Each flow uses the same length and contour checks whether shown alone or together. Late close-ups favor dense branch interiors, space out parallel arrows and avoid inner contours.`,
+    density: `Arrows are sampled inside the condition’s 95% density region, using a mask from up to ${maskLagFrames} saved frames earlier. Zoom in to see more detail inside a branch. Each flow keeps the same visibility rules when you turn other flows on.`,
   };
   $('field-view-guide').textContent = guides[view];
 }
@@ -885,75 +722,6 @@ function drawCoveragePreviews() {
   }
 }
 
-function renderComparison(force = false) {
-  if (!comparison?.density) return;
-  const j = closest(manifest.comparisonFrames, state.step);
-  if (j === activePlotFrame && !force) return;
-  activePlotFrame = j;
-  const n = manifest.grid, count = n * n, base = j * count * 3;
-  const bound = manifest.bounds[j], sigma = manifest.noise[manifest.comparisonFrames[j]];
-  const frames = comparison.chosen.frames, m = frames[j];
-  const {densityMax, differenceLimit, residualLimit, weightedLimit, magnitudeLimit} = manifest.common[state.target].frames[j];
-  const tilt = comparison.density.subarray(base, base + count);
-  const actual = comparison.density.subarray(base + count, base + 2 * count);
-  const weighted = comparison.density.subarray(base + 2 * count, base + 3 * count);
-  const magnitude = comparison.magnitude.subarray(j * count, (j + 1) * count);
-  const peak = Math.max(...tilt);
-  const coefficient = 0.5 * comparison.w * (1 - comparison.w);
-  const weightedView = state.residual === 'weighted';
-
-  const displayMap = (id, fn, limit, signed, units, mask) => {
-    const plot = surface($(id), bound, {square: true});
-    grid(plot);
-    heatmap(plot, n, fn, limit, signed, mask, id === 'magnitude' || id === 'residual');
-    colorbar($(id + '-color'), limit, signed, units);
-    return plot;
-  };
-  displayMap('tilt', i => tilt[i], densityMax, false, 'Density · per unit area');
-  displayMap('actual', i => actual[i], densityMax, false, 'Density · per unit area');
-  displayMap('difference', i => actual[i] - tilt[i], differenceLimit, true, 'Density difference · per unit area');
-  fpPlots[0] = displayMap('magnitude', i => magnitude[i], magnitudeLimit, false, 'Squared score · inverse area');
-  fpPlots[1] = displayMap('residual', weightedView ? i => weighted[i] : i => coefficient * (magnitude[i] - m.meanM),
-    weightedView ? weightedLimit : residualLimit, true,
-    weightedView ? 'Density per unit variance-time' : 'Inverse variance-time',
-    weightedView ? undefined : i => tilt[i] < peak * manifest.tolerance.maskRelative);
-  if ($('fp-contours').checked) {
-    for (const plot of fpPlots) drawTrees(plot, trees, manifest.contours, state.target);
-  }
-  for (const plot of fpPlots) marker(plot, state.fpPoint);
-  $('residual-subtitle').textContent = weightedView ? 'F · density-weighted residual' : 'R · normalized lecture condition';
-  const zero = comparison.w === 0 || comparison.w === 1;
-  const significant = m.fp > Math.max(manifest.tolerance.residualDisplay, 5 * m.directWeightedError);
-  $('condition').classList.toggle('warning', !zero && significant);
-  $('condition').textContent = zero ? 'Consistent by theory · R ≡ 0'
-    : significant ? 'Nonzero residual detected' : 'Below numerical resolution at this noise level';
-  $('js-value').value = number(m.js) + ' nats';
-  $('fp-value').value = number(m.fp);
-  const baselines = m.baseline.length ? m.baseline : [
-    ...manifest.datasets[tag(0)].frames[j].baseline, ...manifest.datasets[tag(1)].frames[j].baseline,
-  ];
-  const baselineLabel = m.baseline.length === 1 ? 'Independent matched-tilt start'
-    : zero ? 'Direct GMM sampling range' : 'Direct GMM controls (w = 0, 1)';
-  $('baseline-note').textContent = `${manifest.samples.toLocaleString()} particles · ${baselineLabel} ${number(Math.min(...baselines))}${baselines.length > 1 ? '–' + number(Math.max(...baselines)) : ''} nats`;
-  const series = (key) => [...new Set([0, 1, comparison.w])].sort((a, b) => Number(a === comparison.w) - Number(b === comparison.w))
-    .map(w => ({label: 'w = ' + w, selected: w === comparison.w, values: manifest.datasets[tag(w)].frames.map(d => d[key])}));
-  const onSelect = index => setStep(manifest.comparisonFrames[Math.max(0, Math.min(index, manifest.comparisonFrames.length - 1))]);
-  chart($('js-chart'), series('js'), j, 'nats', onSelect);
-  chart($('fp-chart'), series('fp'), j, 'per variance-time', onSelect);
-
-  const result = query(state.fpPoint, sigma, state.target, comparison.w);
-  const local = result.guidance[0] ** 2 + result.guidance[1] ** 2;
-  const r = coefficient * (local - m.meanM);
-  const logTilt = comparison.w * result.logConditional + (1 - comparison.w) * result.logUnconditional - m.logZ;
-  const values = [
-    ['M(x)', local], ['Tilted mean of M', m.meanM], ['w(1−w)/2', coefficient],
-    ['Normalized R(x)', r], ['Weighted F(x)', Math.exp(logTilt) * r], ['Tilted log-density', logTilt],
-  ];
-  $('fp-point').value = `(x, y) = (${number(state.fpPoint[0])}, ${number(state.fpPoint[1])}) · t = ${number(sigma ** 2)}`;
-  $('fp-values').innerHTML = values.map(([name, value]) =>
-    `<div><dt>${name}</dt><dd title="${value}">${number(value)}</dd></div>`).join('');
-}
-
 function renderHero() {
   const plot = surface($('hero-plot'), manifest.contours.bound * 0.94, {hero: true});
   grid(plot, false);
@@ -965,7 +733,6 @@ function setStep(step) {
   state.step = step;
   updateControls();
   renderSampling();
-  renderComparison();
 }
 
 function setPlaying(active) {
@@ -1001,9 +768,9 @@ function setMagnification(value) {
   scoreCache.clear();
 }
 
-function fitSamplingView(region = null) {
+function fitSamplingView() {
   clearRegionDrag();
-  state.region = region;
+  state.region = null;
   setMagnification(1);
 }
 
@@ -1095,23 +862,10 @@ function setAllTrajectories(value) {
 }
 
 function connect() {
-  for (const w of manifest.presets) {
-    const entry = document.createElement('span');
-    entry.dataset.pathWeight = w;
-    entry.style.setProperty('--path-color', pathStyles[w].color);
-    entry.style.setProperty('--path-style', pathStyles[w].dash.length ? 'dashed' : 'solid');
-    $('path-legend').append(entry);
-  }
-  const activeEntry = document.createElement('span');
-  activeEntry.id = 'active-path-entry';
-  activeEntry.style.setProperty('--path-color', activeStyle.color);
-  $('path-legend').append(activeEntry);
-  for (const slider of all('[data-control=strength]')) {
-    const max = targetProfiles[state.targetSigma].weights.at(-1);
-    slider.max = max;
-    slider.nextElementSibling.lastElementChild.textContent = max;
-    slider.addEventListener('input', () => selectWeight(slider.valueAsNumber));
-  }
+  const weightSlider = $('sampling-strength');
+  weightSlider.max = targetProfiles[state.targetSigma].weights.at(-1);
+  weightSlider.nextElementSibling.lastElementChild.textContent = weightSlider.max;
+  weightSlider.addEventListener('input', () => selectWeight(weightSlider.valueAsNumber));
   $('band-shading').addEventListener('change', () => {
     conditionUI.setNoise(state.targetSigma, $('band-shading').value === 'regions');
     updateControls();
@@ -1123,24 +877,22 @@ function connect() {
     button.textContent = `w = ${bound}`;
     button.addEventListener('click', () => selectWeight(bound));
   }
-  for (const name of Object.keys(plotsBySection)) {
-    const slider = $(name + '-frame');
-    const frames = name === 'sampling' ? manifest.displayFrames : manifest.comparisonFrames;
-    slider.max = frames.length - 1;
-    if (name === 'sampling') slider.addEventListener('keydown', event => {
-      const direction = {ArrowRight: 1, ArrowUp: 1, ArrowLeft: -1, ArrowDown: -1}[event.key];
-      if (!direction) return;
-      event.preventDefault();
-      const frame = direction > 0 ? Math.floor(slider.valueAsNumber) + 1 : Math.ceil(slider.valueAsNumber) - 1;
-      slider.value = Math.min(frames.length - 1, Math.max(0, frame));
-      slider.dispatchEvent(new Event('input'));
-    });
-    slider.addEventListener('input', () => {
-      stopSweep();
-      setPlaying(false);
-      setStep(valueAt(frames, slider.valueAsNumber));
-    });
-  }
+  const slider = $('sampling-frame');
+  const frames = manifest.displayFrames;
+  slider.max = frames.length - 1;
+  slider.addEventListener('keydown', event => {
+    const direction = {ArrowRight: 1, ArrowUp: 1, ArrowLeft: -1, ArrowDown: -1}[event.key];
+    if (!direction) return;
+    event.preventDefault();
+    const frame = direction > 0 ? Math.floor(slider.valueAsNumber) + 1 : Math.ceil(slider.valueAsNumber) - 1;
+    slider.value = Math.min(frames.length - 1, Math.max(0, frame));
+    slider.dispatchEvent(new Event('input'));
+  });
+  slider.addEventListener('input', () => {
+    stopSweep();
+    setPlaying(false);
+    setStep(valueAt(frames, slider.valueAsNumber));
+  });
   for (const value of Object.keys(targetProfiles)) {
     const spread = Number(value);
     const button = document.createElement('button');
@@ -1199,7 +951,7 @@ function connect() {
     swatch.textContent = name;
     $('cohort-key').append(swatch);
   }
-  $('all-trajectories-note').textContent = `The ${manifest.particles.toLocaleString()} paths keep their A + B subtree colors across conditions and guidance strengths. Particles ending on a shared trunk in the reference run take the color of the nearest Gaussian start among particles reaching a branch on the same tree.`;
+  $('trajectory-color-guide').textContent = `Each of the ${manifest.particles.toLocaleString()} particles keeps its color from the Both trees reference run. You can follow the same group as the condition or guidance strength changes.`;
   $('all-trajectories').addEventListener('click', () => {
     setAllTrajectories(!state.allTrajectories);
     renderSampling();
@@ -1214,12 +966,6 @@ function connect() {
     clearRegionDrag();
     setMagnification(event.target.valueAsNumber);
     renderSampling();
-  });
-  $('fp-contours').addEventListener('change', () => renderComparison(true));
-  for (const button of all('[data-residual]')) button.addEventListener('click', () => {
-    state.residual = button.dataset.residual;
-    pressed('[data-residual]', state.residual, 'residual');
-    renderComparison(true);
   });
   connectSamplingPointer(sampleCanvas);
   function closeScoreDetail() {
@@ -1245,58 +991,16 @@ function connect() {
     state.scoreDetailOpen = true;
     renderSampling();
   });
-  [$('magnitude'), $('residual')].forEach((canvas, i) => {
-    canvas.addEventListener('click', event => {
-      const point = pointOn(fpPlots[i], event);
-      if (!point) return;
-      state.fpPoint = point;
-      renderComparison(true);
-    });
-    canvas.addEventListener('keydown', event => {
-      const deltas = {ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowDown: [0, -1], ArrowUp: [0, 1]};
-      if (!deltas[event.key] || !fpPlots[i]) return;
-      event.preventDefault();
-      const bound = fpPlots[i].bound;
-      state.fpPoint = state.fpPoint.map((value, k) => Math.max(-bound, Math.min(bound,
-        value + deltas[event.key][k] * bound / 20)));
-      renderComparison(true);
-    });
-  });
   const resize = new ResizeObserver(() => {
     clearRegionDrag();
     cancelAnimationFrame(resizeRequest);
     resizeRequest = requestAnimationFrame(() => {
       renderHero();
       renderSampling();
-      diversity?.resize();
-      renderComparison(true);
     });
   });
   resize.observe(document.querySelector('.hero-plot'));
   resize.observe(sampleCanvas);
-  const visibility = new IntersectionObserver(entries => {
-    if (!entries.some(entry => entry.isIntersecting)) return;
-    visibility.disconnect();
-    compareRequested = true;
-    if (comparison) loadMaps(comparison, pending);
-  }, {rootMargin: '480px 0px'});
-  visibility.observe($('distribution'));
-  visibility.observe($('consistency'));
-}
-
-function setupNavigation() {
-  const sections = all('main section[id]');
-  const links = all('.site-header nav a');
-  const track = () => {
-    let current = sections[0].id;
-    for (const section of sections) if (section.getBoundingClientRect().top < 170) current = section.id;
-    for (const link of links) {
-      if (link.hash === '#' + current) link.setAttribute('aria-current', 'location');
-      else link.removeAttribute('aria-current');
-    }
-  };
-  addEventListener('scroll', track, { passive: true });
-  track();
 }
 
 for (const element of all('[data-tex]')) {
@@ -1306,7 +1010,6 @@ for (const element of all('[data-tex]')) {
     element.textContent = element.dataset.tex;
   }
 }
-setupNavigation();
 
 async function start() {
   try {
@@ -1316,7 +1019,7 @@ async function start() {
       request('target-noise/sweeps.json').then(response => response.json()),
       request('conditions/index.json').then(response => response.json()),
     ]);
-    manifest = {...m, presets: m.presets.filter(w => Object.hasOwn(pathStyles, w))};
+    manifest = m;
     fullSamplingView = {center: [0, 0], bound: 1.5 * Math.sqrt(m.initialization.displayVariance)};
     targetProfiles = profiles;
     catalog.geometry = withSegmentFootprints(catalog.geometry, d.components);
@@ -1342,19 +1045,15 @@ async function start() {
     trees = cleanContours(cleanDensity, m.contours);
     $('component-count').textContent = (2 * m.dataset.componentsPerClass).toLocaleString() + ' Gaussian components';
     state.step = nearestNoiseStep(0.12);
-    diversity = makeDiversity($('diversity'), selectWeight, traceParticle);
+    endpointMetrics = metrics;
     renderHero();
-    conditionUI = conditionControls(catalog, metrics, previews, endpointDensity, chooseCondition);
+    conditionUI = conditionControls(catalog, previews, endpointDensity, chooseCondition);
     conditionUI.select(state.condition);
     connect();
     setAllTrajectories(params.get('trajectories') !== 'off');
-    refreshComparison();
     await loadSampling();
   } catch (error) {
-    for (const section of Object.keys(plotsBySection)) {
-      status(section, `Unable to load the explorer. Serve the repository over HTTP and check the generated data. ${error.message}`, false);
-    }
-    $('diversity-status').textContent = 'Unable to load branch statistics.';
+    samplingStatus(`Unable to load the explorer. Serve the repository over HTTP and check the generated data. ${error.message}`, false);
   }
 }
 start();

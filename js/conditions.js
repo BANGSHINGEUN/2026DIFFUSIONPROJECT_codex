@@ -71,9 +71,8 @@ function endpointThumbnail(event, geometry, preview, endpointDensity) {
   };
 }
 
-export function conditionControls(catalog, measurements, previews, endpointDensity, choose) {
-  const {events, geometry, groupCount} = catalog;
-  document.querySelector('#comparison-groups').textContent = groupCount;
+export function conditionControls(catalog, previews, endpointDensity, choose) {
+  const {events, geometry} = catalog;
   const entries = Object.entries(events);
   const thumbnails = new Map(entries.map(([id, event]) =>
     [id, endpointThumbnail(event, geometry, previews[id], endpointDensity)]));
@@ -97,19 +96,7 @@ export function conditionControls(catalog, measurements, previews, endpointDensi
     cards.append('span').text(([id, event]) => shortNames[id] ?? event.title.split(' · ').at(-1));
   }
   const radios = document.querySelectorAll('.condition-card input');
-  const rows = d3.select('#condition-rows').selectAll('tr').data(entries).join('tr');
-  rows.append('th').attr('scope', 'row').append('button').attr('type', 'button')
-    .text(([, event]) => event.title).on('click', (_, [id]) => choose(id));
-  const groups = rows.append('td');
-  groups.append('span').attr('class', 'group-values');
-  const track = groups.append('span').attr('class', 'group-track').attr('aria-hidden', 'true');
-  track.append('i').attr('class', 'reference');
-  track.append('i').attr('class', 'current');
-  rows.append('td');
-  const profiles = Object.values(Object.values(measurements)[0]);
-  const weights = Object.keys(profiles[0]).filter(w => profiles.every(row => w in row))
-    .map(Number).sort((a, b) => a - b);
-  let lastEvent, lastWeight, lastSpread;
+  let lastEvent;
 
   function select(id) {
     if (id === lastEvent) return;
@@ -118,30 +105,8 @@ export function conditionControls(catalog, measurements, previews, endpointDensi
     const {size, explanation} = conditionDescription(id, events[id], geometry);
     document.querySelector('#condition-size').textContent = size;
     document.querySelector('#condition-explanation').textContent = explanation;
-    rows.select('button').attr('aria-pressed', ([key]) => String(id === key));
   }
 
-  // Keep sub-pixel fixed-point differences from reading as an exact zero.
-  const radius = value => value < .001 ? '<0.001' : value.toFixed(3);
-
-  function compare(spread, w) {
-    const table = measurements[spread];
-    // Each row compares independently solved trajectories at exactly the same w.
-    const weight = weights.reduce((a, b) => Math.abs(a - w) <= Math.abs(b - w) ? a : b);
-    if (weight === lastWeight && spread === lastSpread) return;
-    lastWeight = weight;
-    lastSpread = spread;
-    document.querySelector('#condition-compare-weight').textContent =
-      'w = 1 → ' + weight + ' · target σ = ' + spread;
-    rows.each(function([id]) {
-      const baseline = table[id][1], now = table[id][weight];
-      const cells = this.querySelectorAll('td');
-      cells[0].querySelector('.group-values').textContent = baseline.effective.toFixed(2) + ' → ' + now.effective.toFixed(2);
-      cells[0].style.setProperty('--reference', (baseline.effective - 1) / (groupCount - 1) * 100 + '%');
-      cells[0].style.setProperty('--current', (now.effective - 1) / (groupCount - 1) * 100 + '%');
-      cells[1].textContent = radius(baseline.radius) + ' → ' + radius(now.radius);
-    });
-  }
   let previewSpread, previewRegions, revision = 0;
   function setNoise(spread, regions) {
     if (spread === previewSpread && regions === previewRegions) return;
@@ -160,5 +125,5 @@ export function conditionControls(catalog, measurements, previews, endpointDensi
       label.textContent = 'Endpoint density · t = 0 · σ = ' + spread;
     }
   }
-  return {select, compare, setNoise};
+  return {select, setNoise};
 }
