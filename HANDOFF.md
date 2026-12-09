@@ -1,6 +1,6 @@
 # CFG 시각화 프로젝트 인수인계
 
-저장소는 [BANGSHINGEUN/2026_diffusion_project](https://github.com/BANGSHINGEUN/2026_diffusion_project)입니다. 최초 인수인계 직전의 구현은 `92334de`이며, 기본 브랜치는 `main`입니다. 실행, 데이터 재생성, 출처의 상세 안내는 [README.md](README.md)와 [NOTICE.md](NOTICE.md)에 있습니다.
+GitHub Pages는 `main`의 정적 사이트를 배포합니다. 제출용 README에는 수학적 배경, 시뮬레이터 사용법, 구현과 관찰 결과를 정리했습니다. [배포 사이트](https://bangshingeun.github.io/2026_diffusion_project/) · [소스 저장소](https://github.com/BANGSHINGEUN/2026_diffusion_project) · [README](README.md) · [재현 안내](docs/technical-notes.md#reproduce-the-data-and-checks) · [출처](NOTICE.md)
 
 ## 프로젝트가 보여 주려는 것
 
@@ -33,10 +33,11 @@ Sampling에서 두 가지 질문을 다룹니다. 시간 `t`가 줄어들 때 CF
 
 ## 해석할 때 중요한 구분
 
+- 두 갈림길 그림은 같은 시점에 조건부 밀도와 주황색 가지 출신일 사후확률을 비교합니다. 조건부 밀도는 공통 갈림길에서 더 높고(3.89 대 2.69), 주황색 출신일 확률은 그다음 갈림길에서 더 높습니다(97.6% 대 74.4%). 그 아래 세 패널은 같은 1,200개 점을 끝까지 적분한 결과입니다. [갈림길 비교](https://bangshingeun.github.io/2026_diffusion_project/#fork-comparison) · [도착점 비교](https://bangshingeun.github.io/2026_diffusion_project/#subtree-endpoints)
 - 이 사이트의 궤적과 화살표는 두 클래스, 2,032개 성분의 원본 계열 GMM에서 계산한 궤적과 score이며 중간 강도의 궤적은 인접한 적분 결과로 보간합니다. Sampling은 `N(0, I)`에서 출발하는 비교 실험입니다. 이 시작을 사용한 `w=1`은 conditional **score**를 따라가며, 목표 분포의 정확한 복원에는 해당 시점의 noisy conditional 초기 분포가 필요합니다.
 - 고정 시점의 CFG score는 정규화한 `p_c^w p_u^(1−w)`의 score입니다. 시간별 tilt가 Gaussian heat diffusion의 Fokker–Planck 식을 만족하는지는 별도 검증 대상이고, 이것이 Distributions와 Consistency의 연결점입니다.
 - 화살표는 해당 위치의 score입니다. 역방향에서는 분산 시간 `t`가 감소하고 PF-ODE가 `dx/dt = −s/2`이므로 입자의 진행 방향은 score와 같은 쪽입니다. 각 강도의 궤적은 매 스텝 score를 다시 계산해 적분한 결과입니다.
-- pretrained EDM2 toy 모델은 검토한 후속 방향입니다. README에 공식 conditional 및 unconditional checkpoint로 궤적을 뽑는 예시가 있고, 웹에 탑재된 데이터는 현재 분석적 GMM입니다. 학습된 score를 추가해 비교할 경우 선명도와 다양성의 차이를 논문 Figure 1–2와 함께 읽을 수 있습니다. Fokker–Planck 비교에는 학습된 density에 대한 별도 검증이 필요합니다.
+- 웹에서 사용하는 score는 Gaussian mixture로 계산합니다. 공식 conditional 및 unconditional checkpoint로 궤적을 생성하는 별도 실험은 [기술 문서](docs/technical-notes.md#try-the-pretrained-toy-models)에 있습니다.
 
 ## 로컬 실행과 코드 위치
 
@@ -50,6 +51,7 @@ python3 -m http.server 3000
 | 위치 | 수정할 내용 |
 | --- | --- |
 | [index.html](index.html), [style.css](style.css) | 화면 구조, 수식 카드, 컨트롤, 반응형 스타일 |
+| [scripts/subtree-endpoints.mjs](scripts/subtree-endpoints.mjs), [scripts/fork-comparison.mjs](scripts/fork-comparison.mjs) | 저장된 데이터에서 갈림길 지도, 두 위치의 수치 비교, 세 강도의 도착점 그림과 지표 재생성 |
 | [js/app.js](js/app.js) | `loadSampling`, `renderSampling`, `drawSamplingScores`, `samplingDensity`, `connectSamplingPointer`로 샘플링 UI와 데이터 연결 |
 | [js/plots.js](js/plots.js), [js/math.js](js/math.js) | `fieldGrid`, `samplingDensityAt`, `densityFieldMask`, `arrow` 및 분석적 score |
 | [js/diversity.js](js/diversity.js), [python/diversity.py](python/diversity.py) | 이전 가지 비교 UI 소스와 가지별 endpoint 통계 |

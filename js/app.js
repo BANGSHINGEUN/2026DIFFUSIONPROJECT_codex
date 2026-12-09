@@ -1030,10 +1030,14 @@ function connect() {
 
 for (const element of all('[data-tex]')) {
   if (globalThis.katex) {
-    globalThis.katex.render(element.dataset.tex, element, {
+    const tex = element.dataset.tex;
+    const narrow = element.hasAttribute('data-wrap-aligned') ? matchMedia('(max-width: 520px)') : null;
+    const render = () => globalThis.katex.render(narrow?.matches ? tex.replace('\\allowbreak', '\\\\ &\\quad {}') : tex, element, {
       displayMode: element.classList.contains('display-equation'),
       throwOnError: false, output: 'htmlAndMathml',
     });
+    render();
+    narrow?.addEventListener('change', render);
   } else {
     element.textContent = element.dataset.tex;
   }

@@ -15,7 +15,7 @@ The guidance slider spans 0–16 in increments of 0.001. The Tree A sweep stores
 
 ## Mathematics
 
-With variance-time t = σ², component covariance is Σᵢ + tI. The conditional score averages the component gradients with Gaussian-mixture responsibilities. The unconditional density is the balanced mixture of classes A and B. The class-posterior gradient is G = sᶜ − sᵤ. CFG uses sᵤ + wG, the exact score of the normalized tilt p(x|c)^w p(x)^(1−w). In noise-standard-deviation time the reverse integration uses dx/dσ = −σ sCFG.
+With variance-time t = σ², a Gaussian component in the simulator has covariance Σᵢ + (t + σ<sub>target</sub>²)I. The subtree score averages the selected component gradients with Gaussian-mixture responsibilities. The unconditional density is the balanced mixture of classes A and B. The log-posterior gradient is G = sᶜ − sᵤ. At fixed t, CFG uses sᵤ + wG, the score of the normalized tilt p(x|c)^w p(x)^(1−w). The particle distribution evolves under the ODE and can differ from that tilt. In noise-standard-deviation time the reverse integration uses dx/dσ = −σ sCFG.
 
 A branch selection is a latent event selecting a subset of mixture components. For a subset with prior mass π, its conditional density is the selected joint density divided by π. The unconditional density always includes both trees with their original weights. The reported posterior is the selected joint density divided by the full mixture density. The full event has posterior one and its guided trajectories coincide for all strengths.
 
@@ -100,8 +100,11 @@ python python/target_noise.py --threads 4
 python python/conditions.py --threads 4
 python python/spatial_conditions.py --threads 4
 node scripts/condition-previews.cjs
+node scripts/subtree-endpoints.mjs
 python python/validate.py --threads 4
 ```
+
+To regenerate only the interpretation figures from the committed data, run `node scripts/subtree-endpoints.mjs`. The [fork comparison](https://bangshingeun.github.io/2026_diffusion_project/#fork-comparison) evaluates conditional density and posterior probability at the two junctions at step 64 and writes desktop and mobile SVGs. The [endpoint comparison](https://bangshingeun.github.io/2026_diffusion_project/#subtree-endpoints) uses the final saved particle positions and a Gaussian KDE with bandwidth 0.04 at each strength. The script prints the on-target counts and effective areas used to check the figure labels.
 
 For a small fixture pass e.g. `--depth 2 --steps 32 --samples 1000 --particles 256 --output .cache/fixture` to precompute. The full validation targets the shipped experiment. Each precompute writes the data profile, seeds, noise schedule, grid orientation and tolerances in `data/manifest.json`. Run `python python/diversity.py` to rebuild just the branch measurements from the saved sampling paths. Solver intermediates in `.cache/` let a repeated run reuse the expensive trajectories. Remove the relevant cache directory when modifying the model or solver. The published arrays are little-endian Float32 and store numerical states or grid values. Quadrature and metric calculations use Float64.
 

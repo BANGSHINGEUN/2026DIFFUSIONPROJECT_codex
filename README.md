@@ -1,10 +1,12 @@
 # How CFG steers samples
 
-[Open the interactive visualization](https://bangshingeun.github.io/2026_diffusion_project/)
+[Live visualization](https://bangshingeun.github.io/2026_diffusion_project/) · [Source code](https://github.com/BANGSHINGEUN/2026_diffusion_project)
 
-Why can stronger classifier-free guidance (CFG) make a generated dog easier to recognize while making a batch of dogs look more alike? This project follows the same 1,200 samples through a two-dimensional diffusion model. A sample matches the request when it reaches one of the selected branches. Even when all the samples reach those branches, their final positions can cluster in just a few places.
+The opening figure shows 16 samples of the same dog breed at each guidance strength. As the malamutes become easier to recognize, similar close-ups recur. This project explores that trade-off in a two-dimensional diffusion model where each sample can be followed from noise to a particular tree branch. [Introduction](https://bangshingeun.github.io/2026_diffusion_project/#introduction)
 
 ## Try the simulation
+
+Open the [simulator](https://bangshingeun.github.io/2026_diffusion_project/#sampling). Every run starts with the same 1,200 dots.
 
 1. Start with **Tree A**. Turn on all three **Score fields**, then select **Reset → Play time**. The red arrows use both trees, the blue arrows use the selected condition and the green arrows show the guided score. Click a point to compare all three at the same location.
 2. Choose **Subtree** and **Target noise 0.01**. Select **Final → w = 0 → Play w**. Time stays fixed. Watch which branches gain dots and which empty out as guidance increases. Set the slider to 1 and 8 to reproduce the comparison below.
@@ -12,17 +14,20 @@ Why can stronger classifier-free guidance (CFG) make a generated dog easier to r
 
 ## Mathematical background
 
-A score is the gradient of log density at noise level $t$. Let $s_u=\nabla_x\log p_t(x)$ be the unconditional score and $s_c=\nabla_x\log p_t(x\mid c)$ the score for the selected condition $c$. Bayes’ rule gives two ways to read the same guided score.
+A score points toward increasing log density at a fixed noise level. For the event $C$ that a sample came from the orange subtree, the unconditional score is $s_u=\nabla_x\log p_t(x)$ and the conditional score is $s_c=\nabla_x\log p_t(x\mid C)$. Bayes’ rule gives $p_t(x\mid C)/p_t(x)=\Pr(C\mid X_t=x)/\Pr(C)$. The prior is constant in $x$, so the difference between the scores is the gradient of the log posterior.
 
 $$
-s_{\mathrm{CFG}}=s_u+w(s_c-s_u)=s_c+(w-1)\nabla_x\log p_t(c\mid x).
+s_{\mathrm{CFG}}=s_c+(w-1)(s_c-s_u)
+=\nabla_x\log p_t(x\mid C)+(w-1)\nabla_x\log\Pr(C\mid X_t=x).
 $$
 
-At $w=0$ the sampler follows the unconditional score. At $w=1$ it follows the conditional score. Above 1, the extra term steers samples toward positions that more clearly identify the requested branches. The sampler integrates $dx/dt=-s_{\mathrm{CFG}}/2$ as variance-time $t$ decreases to zero.
+At $w=0$ the sampler follows the unconditional score. At $w=1$ it follows the conditional score. Above 1, guidance adds a push toward positions that give clearer evidence of a subtree origin. The sampler integrates $dx/dt=-s_{\mathrm{CFG}}/2$ as variance-time $t$ decreases to zero. [Interpretation](https://bangshingeun.github.io/2026_diffusion_project/#conclusion)
 
 ## What the samples show
 
-The final figure uses the same starting dots and target noise in every column.
+At step 64 of 128 with target noise 0.01, the shared fork has the **higher conditional density** (3.89 versus 2.69 per square unit). Yet gray branches also meet there. An observed dot is **more likely to have come from the subtree at the next fork** (97.6% versus 74.4% at the shared fork). These values explain the two terms in the score at this noise level. [See the two forks](https://bangshingeun.github.io/2026_diffusion_project/#fork-comparison)
+
+The final figure follows the same starting dots to $t=0$ at three strengths, holding the subtree and target noise fixed. [Compare the endpoints](https://bangshingeun.github.io/2026_diffusion_project/#subtree-endpoints)
 
 | Subtree at the final step | $w=0$ | $w=1$ | $w=8$ |
 | --- | ---: | ---: | ---: |
@@ -32,13 +37,13 @@ The final figure uses the same starting dots and target noise in every column.
 
 **Fidelity** counts a hit when the most probable branch group at the endpoint belongs to the subtree. **Diversity** uses every endpoint. A Gaussian kernel density estimate with bandwidth 0.04 gives the cloud’s effective area, the area of a uniform distribution with the same entropy.
 
-Raising $w$ from 1 to 8 puts 46 more samples on target while shrinking their effective area by 26%. The shared root also belongs to the requested subtree, but it gives little evidence for that condition because other branches meet there. Under stronger guidance, dots cluster farther along the selected fork. [Compare the endpoint figures](https://bangshingeun.github.io/2026_diffusion_project/#conclusion)
+Raising $w$ from 1 to 8 puts 46 more samples on target while shrinking their effective area by 26%. The shared trunk still qualifies, yet its count falls from 658 to zero. Stronger guidance can make individual samples clearer matches for the condition while making the collection less diverse.
 
 ## Implementation
 
 - **Model.** Two fractal trees contain 2,032 Gaussian components. Their known means, covariances and weights give the unconditional and branch-subset scores directly. Centerlines use numerical quadrature for the inner half of each branch’s transverse probability mass. Edges use its complement. Target noise adds the chosen residual variance to each component. [Model geometry](python/dataset.py) · [Condition scores](python/spatial_conditions.py)
-- **Sampling.** Python and a C++ kernel integrate the trajectories from shared standard Gaussian draws with 128 steps of the Heun sampler and a final Euler update. The browser loads compressed trajectories on demand and interpolates between saved times and solved guidance strengths for playback. [Solver](python/engine.py) · [Playback](js/sweep.js)
-- **Visualization.** JavaScript, Canvas and D3 draw the particles, score arrows and density contours. The conclusion figure uses the same saved simulation endpoints as the interactive plot. [Interactive controls](js/app.js) · [Endpoint figure and metrics](scripts/subtree-endpoints.mjs)
+- **Sampling.** Python and a C++ kernel integrate the trajectories from shared standard Gaussian draws in 128 steps, using Heun updates and an Euler update at the final step. The browser loads compressed trajectories on demand and interpolates between saved times and solved guidance strengths for playback. [Solver](python/engine.py) · [Playback](js/sweep.js)
+- **Visualization.** JavaScript, Canvas and D3 draw the particles, score arrows and density contours. The fork diagram queries the tree model at two positions. The endpoint panels use the same saved trajectories as the simulator. [Interactive controls](js/app.js) · [Fork diagram](scripts/fork-comparison.mjs) · [Endpoint figures and metrics](scripts/subtree-endpoints.mjs)
 
 ## Reproduce the data and checks
 

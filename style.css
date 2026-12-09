@@ -78,6 +78,7 @@ h2{font:570 clamp(31px,4.15vw,55px)/1.05 var(--serif);color:var(--deep);letter-s
 .conclusion-note li{font-size:14px}
 .display-equation{margin:14px 0;padding:10px 0;overflow-x:auto;text-align:center;font-size:clamp(.82rem,4.2vw,.9375rem);color:var(--deep);background:#f2f4ed;border-radius:5px}
 .display-equation .katex-display{width:max-content;margin:0 auto}
+.display-equation[data-wrap-aligned]{font-size:clamp(.75rem,3.9vw,.9375rem)}
 .endpoint-figure{margin:18px 0;border:1px solid var(--line);border-radius:10px;background:var(--paper);overflow:hidden}
 .endpoint-figure figcaption,.endpoint-legend{display:flex;align-items:center;flex-wrap:wrap;gap:5px 16px}
 .endpoint-figure figcaption{justify-content:space-between;padding:10px 16px;background:#f4f5ed;color:var(--deep);font-size:13px;font-weight:650}
@@ -103,7 +104,13 @@ h2{font:570 clamp(31px,4.15vw,55px)/1.05 var(--serif);color:var(--deep);letter-s
 .endpoint-metrics small{display:block;color:var(--muted);font-size:11px}
 .endpoint-figure .endpoint-comparison{margin:0;padding:10px 16px;border-top:1px solid var(--line);color:var(--deep);background:#f4f5ed;font-size:14px}
 .endpoint-comparison small{display:block;margin-top:3px;color:var(--muted);font-size:12px}
-#conclusion .guidance-takeaway{margin-top:14px;padding-left:13px;border-left:3px solid var(--orange);color:var(--deep);font-size:clamp(16px,1.4vw,19px)}
+#why-guidance .interpretation-question{margin-block:clamp(16px,2vw,24px);padding-inline-start:clamp(12px,1.5vw,20px);border-inline-start:3px solid var(--orange);color:var(--deep);font:520 clamp(19px,2vw,25px)/1.4 var(--serif);white-space:nowrap;overflow-x:auto}
+#why-guidance>p+h3{margin-top:22px}
+#fork-comparison{scroll-margin-top:88px}
+.fork-comparison{margin:14px 0;border:1px solid var(--line);border-radius:10px;overflow:hidden;background:var(--paper)}
+.fork-comparison img{display:block;margin:auto;width:100%;max-width:1000px;height:auto}
+.fork-comparison figcaption{padding:10px 16px;border-top:1px solid var(--line);color:var(--deep);font-size:14px}
+@media(max-width:740px){.fork-comparison img{max-width:460px}}
 @media(max-width:700px){
   .endpoint-panels{grid-template-columns:1fr}
   .endpoint-panels>div+div{border-left:0;border-top:1px solid var(--line)}

@@ -3,20 +3,33 @@ import {mkdirSync, readFileSync, writeFileSync} from 'node:fs';
 import {gunzipSync} from 'node:zlib';
 import d3 from '../vendor/d3.min.js';
 import {segmentEnds, selectedSegments} from '../js/condition-geometry.js';
+import {makeScoreQuery} from '../js/math.js';
 import {unpackSweep} from '../js/sweep.js';
+import {writeForkComparison} from './fork-comparison.mjs';
 
 const data = new URL('../data/', import.meta.url);
 const json = file => JSON.parse(readFileSync(new URL(file, data), 'utf8'));
 const {geometry} = json('conditions/index.json');
 const {subtree} = json('tree-conditions/subtree.json').events;
 const selected = new Set(selectedSegments(subtree, geometry));
-const {displayFrames, particles} = json('manifest.json');
-const profile = subtree.profiles['0.01'];
+const {displayFrames, particles, noise} = json('manifest.json');
+const targetNoise = 0.01;
+const profile = subtree.profiles[targetNoise];
 const asset = profile.sweeps.subtree;
 const bytes = gunzipSync(readFileSync(new URL(asset.file, data)));
 const buffer = bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength);
 const trajectory = unpackSweep(buffer, asset.weights ?? profile.weights, displayFrames.length,
   particles, asset.scale, asset.offset);
+
+// The first two Tree A segments end at the shared fork and its selected child fork.
+const scoreAt = makeScoreQuery(json('gmm.json'), {subtree});
+const forkComparisonStep = 64;
+const sigma = Math.hypot(noise[forkComparisonStep], targetNoise);
+const subtreeAt = point => scoreAt(point, sigma, 'subtree', 1);
+const forks = geometry.slice(0, 2).map(segment => {
+  const point = segmentEnds(segment)[1];
+  return {point, ...subtreeAt(point)};
+});
 
 // All three panels use the same camera, marker size and opacity.
 const unit = 85;
@@ -85,6 +98,7 @@ function jsDistance(a, b) {
 
 const output = new URL('../figures/', import.meta.url);
 mkdirSync(output, {recursive: true});
+writeForkComparison({geometry, selected, forks, subtreeAt, step: forkComparisonStep, targetNoise, output});
 const estimates = new Map(weights.map(w => [w, estimateDensity(endpointsAt.get(w))]));
 const stats = json(profile.diversity).classes.subtree;
 for (const w of weights) {
