@@ -1,4 +1,4 @@
-import {conditionDensityPainter} from './condition-geometry.js?v=29';
+import {conditionDensityPainter} from './condition-geometry.js?v=30';
 
 // Report all shares against the common particle count, including endpoints outside the event.
 export function selectedShare(profile, particles, targetGroups) {
@@ -29,7 +29,7 @@ function conditionDescription(id, event, geometry) {
   } else if (event.family === 'thickness') {
     explanation = `A segment belongs here when its clean transverse standard deviation is ${id === 'thick-root' ? 'at least' : 'below'} ${event.widthCutoff.toFixed(3)} plot units. The whole cross-section of every selected segment is included.`;
   } else {
-    explanation = id === 'all' ? 'Every point satisfies this condition. All strengths follow the same flow.'
+    explanation = id === 'all' ? 'Every point satisfies this condition. The score and the particle paths are the same at every guidance strength.'
       : 'All branches of Tree A belong to this condition. Tree A carries half of the original mixture mass.';
   }
   const prior = (100 * event.prior).toLocaleString('en-US', {maximumFractionDigits: 2});
@@ -76,7 +76,7 @@ export function conditionControls(catalog, previews, endpointDensity, choose) {
   const entries = Object.entries(events);
   const thumbnails = new Map(entries.map(([id, event]) =>
     [id, endpointThumbnail(event, geometry, previews[id], endpointDensity)]));
-  const shortNames = {all: 'Both trees', 'thick-root': 'Thick roots', core: 'Centerlines'};
+  const shortNames = {all: 'Both trees', core: 'Centerlines'};
   for (const group of document.querySelectorAll('.condition-options')) {
     const cards = d3.select(group).selectAll('label').data(entries).join('label')
       .attr('class', 'condition-card').attr('title', ([, event]) => event.title);

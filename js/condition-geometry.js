@@ -1,4 +1,4 @@
-import {drawDensityLayer, drawNoisyBandOutline, drawTrees} from './plots.js?v=29';
+import {drawDensityLayer, drawNoisyBandOutline, drawTrees} from './plots.js?v=31';
 
 // EDM2 places eight component means between 7% and 93% of each segment.
 export function segmentEnds({segment}) {

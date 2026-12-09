@@ -296,12 +296,18 @@ export function drawNoisyBandOutline(plot, density) {
   ctx.restore();
 }
 
+// The canvas is scratch space. Each cached outline keeps its own snapshot.
+let outlineRaster;
+
 // Test the actual shafts and tip connectors against a buffered copy of the visible outline.
 export function densityOutlineTest(plot, {contours, meta}, target, contourCount = 1) {
-  const raster = document.createElement('canvas');
-  raster.width = Math.ceil(plot.width);
-  raster.height = Math.ceil(plot.height);
-  const ctx = raster.getContext('2d', {willReadFrequently: true});
+  outlineRaster ??= document.createElement('canvas');
+  const width = Math.ceil(plot.width), height = Math.ceil(plot.height);
+  if (outlineRaster.width !== width) outlineRaster.width = width;
+  if (outlineRaster.height !== height) outlineRaster.height = height;
+  const ctx = outlineRaster.getContext('2d', {willReadFrequently: true});
+  ctx.resetTransform();
+  ctx.clearRect(0, 0, width, height);
   const cell = 2 * meta.bound * plot.unit / meta.side;
   ctx.setTransform(cell, 0, 0, -cell,
     plot.x(-meta.bound), plot.y(-meta.bound));
@@ -311,7 +317,8 @@ export function densityOutlineTest(plot, {contours, meta}, target, contourCount 
   const path = d3.geoPath(null, ctx);
   for (const contour of contours[target === 'A' ? 0 : 1].slice(0, contourCount)) path(contour);
   ctx.stroke();
-  const {width, height, data} = ctx.getImageData(0, 0, raster.width, raster.height);
+  // Keep just the outline alpha in the frame cache.
+  const {data} = ctx.getImageData(0, 0, width, height);
   const outline = new Uint8Array(width * height);
   for (let i = 0; i < outline.length; i++) outline[i] = data[4 * i + 3];
   return (a, b) => {

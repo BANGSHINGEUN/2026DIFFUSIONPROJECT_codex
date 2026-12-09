@@ -56,7 +56,9 @@ def run(url, executable):
         expect(sampling.locator("#cohort-key span")).to_have_text(["A left", "A right", "B left", "B right"])
         assert page.url == url
         all_paths.click()
-        expect(condition.get_by_role("radio")).to_have_count(8)
+        expect(condition.locator(".condition-card > span")).to_have_text([
+            "Both trees", "Tree A", "Subtree", "Branch", "Roots", "Stems", "Centerlines", "Edges",
+        ])
         expect(condition.locator('input:checked + img')).to_have_attribute("data-preview", "A")
         expect(sampling.locator(".condition-picker #target-noise button")).to_have_count(6)
         thumbnails = condition.locator("img[data-preview][src]")
@@ -81,7 +83,9 @@ def run(url, executable):
         expect(sampling.locator(".score-key button[data-overlay]")).to_have_count(3)
         expect(sampling.get_by_role("button", name="Guidance", exact=True)).to_have_count(0)
         expect(sampling.locator(".toolbar [data-overlay]")).to_have_count(0)
-        expect(page.locator("main section")).to_have_count(1)
+        assert page.locator("main section").evaluate_all("sections => sections.map(s => s.id)") == [
+            "introduction", "sampling", "conclusion",
+        ]
         expect(page.locator("#diversity, #distribution, #consistency, #references")).to_have_count(0)
         assert page.locator('a[href^="#"]').evaluate_all("links => links.every(a => document.getElementById(a.hash.slice(1)))")
         metrics = page.evaluate("fetch('./data/conditions/comparison.json').then(r => r.json())")
@@ -114,13 +118,13 @@ def run(url, executable):
         assert zooms[-1] == {"bound": 1.5 / 12, "center": [0.45, 0.7]}
         ratios = np.array([1.5 / z["bound"] for z in zooms])
         assert np.all(np.diff(ratios) > 0) and max(ratios[1:] / ratios[:-1]) < 1.07
-        expect(sampling.get_by_role("button", name="CFG flow", exact=True)).to_have_attribute("aria-pressed", "true")
-        expect(sampling.get_by_role("button", name="Conditional flow", exact=True)).to_have_attribute("aria-pressed", "false")
+        expect(sampling.get_by_role("button", name="CFG", exact=True)).to_have_attribute("aria-pressed", "true")
+        expect(sampling.get_by_role("button", name="Conditional score", exact=True)).to_have_attribute("aria-pressed", "false")
         first = text("#particle-description")
-        choose(sampling, "Unconditional flow")
-        expect(sampling.get_by_role("button", name="Unconditional flow", exact=True)).to_have_attribute("aria-pressed", "true")
+        choose(sampling, "Unconditional score")
+        expect(sampling.get_by_role("button", name="Unconditional score", exact=True)).to_have_attribute("aria-pressed", "true")
         assert text("#particle-description") == first
-        for field in ("Unconditional flow", "CFG flow", "Conditional flow"):
+        for field in ("Unconditional score", "CFG", "Conditional score"):
             choose(sampling, field)
         strength(sampling, 0.5)
         ready()
@@ -128,7 +132,7 @@ def run(url, executable):
         expect(page.locator("#guided-subtitle")).to_have_text("Interpolated score · Gaussian start")
         strength(sampling, 1)
         ready()
-        expect(page.locator("#guided-title")).to_have_text("Conditional flow")
+        expect(page.locator("#guided-title")).to_have_text("Conditional score")
         expect(page.locator("#guided-subtitle")).to_have_text("Exact conditional score · Gaussian start")
         before = text("#particle-description")
         guided.focus()
@@ -236,7 +240,7 @@ def run(url, executable):
         ready()
         strength(sampling, 0)
         ready()
-        expect(page.locator("#guided-title")).to_have_text("Unconditional flow")
+        expect(page.locator("#guided-title")).to_have_text("Unconditional score")
         expect(active_condition).to_have_value("subtree")
 
         # Rapid updates should leave fields and readouts keyed to the latest settings.
@@ -358,9 +362,9 @@ def run(url, executable):
         choose(sampling, "Example point")
         expect(noise).to_have_value("28")
         expect(page.locator("#particle-heading")).to_have_text("Pinned point")
-        choose(sampling, "Unconditional flow")
+        choose(sampling, "Unconditional score")
         page.evaluate("window.plotStrokes.length = 0")
-        choose(sampling, "CFG flow")
+        choose(sampling, "CFG")
         def highlighted_fields():
             return page.evaluate("""() => Object.fromEntries(window.plotStrokes.splice(0)
               .filter(({width, dashed}) => Math.abs(width - 2.2) < 1e-5 && !dashed)
@@ -534,7 +538,7 @@ def run(url, executable):
             expect(detail.locator(".scale-label")).to_contain_text("score units")
 
         def assert_density_overlays_match():
-            buttons = {"#267bb8": "Conditional flow", "#cb6255": "Unconditional flow", "#13733e": "CFG flow"}
+            buttons = {"#267bb8": "Conditional score", "#cb6255": "Unconditional score", "#13733e": "CFG"}
 
             def strokes(color):
                 return page.evaluate("""color => window.plotStrokes.filter(s => s.color === color && !s.dashed)
@@ -559,10 +563,10 @@ def run(url, executable):
         x, y = next(point for point, length in zip(starts, lengths) if length > limit)
         detail.get_by_role("button", name="Close score details").click()
         expect(detail).to_be_hidden()
-        choose(sampling, "CFG flow")
-        choose(sampling, "CFG flow")
+        choose(sampling, "CFG")
+        choose(sampling, "CFG")
         expect(detail).to_be_hidden()
-        for name in ("CFG flow", "Conditional flow", "Unconditional flow"):
+        for name in ("CFG", "Conditional score", "Unconditional score"):
             choose(sampling, name)
         page.evaluate("window.plotStrokes.length = 0")
         guided.click(position={"x": x, "y": y})
@@ -596,7 +600,7 @@ def run(url, executable):
         assert all(arrow["start"] == placed["#cb6255"]["start"] for arrow in advanced.values())
         noise.fill("28")
         strength(sampling, 8)
-        for name in ("CFG flow", "Conditional flow", "Unconditional flow"):
+        for name in ("CFG", "Conditional score", "Unconditional score"):
             choose(sampling, name)
         choose(sampling, "Example point")
         # A small zoom around 1× retains nearby arrows and reversing the zoom restores the field.
@@ -660,7 +664,7 @@ def run(url, executable):
             && Math.hypot(end[0] - start[0], end[1] - start[1]) > limit)""", limit)
         expect(noise).to_have_value("28")
         assert highlighted_fields() == stronger
-        choose(sampling, "CFG flow")
+        choose(sampling, "CFG")
         assert not page.evaluate("window.plotStrokes.some(s => s.dashed && s.color === '#637d92')")
         assert set(highlighted_fields()) == {"#267bb8", "#cb6255", "#13733e"}
         choose(sampling, "Play time")
@@ -779,6 +783,25 @@ def run(url, executable):
             unpackConditionModel(models, e.model, new Float32Array(raw));
           }
           const query = makeScoreQuery(gmm, events, models);
+          // Compare the animated lattice against direct log-sum-exp, including sparse rows and far tails.
+          const xs = Array.from({length: 25}, (_, i) => (i - 12) * .19);
+          const ys = Array.from({length: 11}, (_, i) => (i - 5) * .17);
+          const points = ys.flatMap((y, row) => row % 3 ? xs.slice(row % 4).map(x => [x, y]) : []);
+          for (const label of ['core', 'edge']) {
+            for (const sigma of [.01002, .0927, .337, Math.hypot(1, .32)]) {
+              const grid = query.bandGrid(xs, ys, points, sigma, label, 16);
+              for (const point of points) {
+                const actual = grid(point), exact = query(point, sigma, label, 16);
+                for (const key of ['unconditional', 'conditional', 'guidance', 'cfg',
+                                   'posterior', 'logConditional', 'logUnconditional']) {
+                  const values = [actual[key]].flat(), expected = [exact[key]].flat();
+                  if (!values.every((v, i) => Math.abs(v - expected[i]) < 1e-8)) {
+                    throw new Error(label + ' field mismatch at ' + point + ', sigma ' + sigma + ', ' + key);
+                  }
+                }
+              }
+            }
+          }
           return Object.entries(events).map(([id,e]) => ({id, model:e.model, ranges:e.ranges,
             positive:e.positive, prior:e.prior, fields:query([.22,.5],.12,id,8)}));
         }""")
@@ -1033,7 +1056,7 @@ def run(url, executable):
           for (const id of ['core','thick-root','slender-stems']) group.querySelector(`input[value="${id}"]`).click();
         }""")
         ready()
-        expect(page.locator("#sweep-readout")).to_contain_text("Slender stems")
+        expect(page.locator("#sweep-readout")).to_contain_text("Stems")
         expect(page.locator("#condition-explanation")).to_contain_text("below")
 
         # A manifest that still lists a retired weight must not interrupt startup.

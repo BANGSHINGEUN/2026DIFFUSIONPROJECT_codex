@@ -23,12 +23,12 @@ FAMILIES = {
     "band": ("core", "edge"),
 }
 TITLES = {
-    "subtree": "A · Rooted subtree",
-    "root-to-tip": "A · Root-to-tip path",
-    "thick-root": "A + B · Thick root segments",
-    "slender-stems": "A + B · Slender stems",
+    "subtree": "A · Subtree",
+    "root-to-tip": "A · Branch",
+    "thick-root": "A + B · Roots",
+    "slender-stems": "A + B · Stems",
     "core": "A + B · Branch centerlines",
-    "edge": "A + B · Branch edges",
+    "edge": "A + B · Edges",
 }
 
 

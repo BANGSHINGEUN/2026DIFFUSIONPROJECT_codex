@@ -1,14 +1,29 @@
-import {conditionDensityPainter, withSegmentFootprints} from './condition-geometry.js?v=29';
-import {conditionControls, conditionMeasure} from './conditions.js?v=33';
+import {conditionDensityPainter, withSegmentFootprints} from './condition-geometry.js?v=30';
+import {conditionControls, conditionMeasure} from './conditions.js?v=35';
 import {unpackSweep} from './sweep.js?v=23';
-import {makeScoreQuery, unpackConditionModel} from './math.js?v=23';
+import {makeScoreQuery, unpackConditionModel} from './math.js?v=24';
 import {arrow, autoSamplingView, cleanContours, clip, connectScoreTips, densityOutlineTest, densityFieldMask, drawFieldGrid, drawTrees,
-  fieldColors, fieldGrid, grid, marker, number, samplingDensityAt, scoreHead, surface} from './plots.js?v=29';
+  fieldColors, fieldGrid, grid, marker, number, samplingDensityAt, scoreHead, surface} from './plots.js?v=31';
 
 const $ = id => document.getElementById(id);
 const all = selector => [...document.querySelectorAll(selector)];
 const dataURL = name => new URL('../data/' + name, import.meta.url);
 const cache = new Map();
+
+function trackReadingSection() {
+  const links = all('.site-header nav a');
+  const sections = links.map(link => $(link.hash.slice(1)));
+  const readingLine = 100; // Just below the sticky header and anchor scroll padding.
+  const observer = new IntersectionObserver(() => {
+    const first = sections.findIndex(section => section.getBoundingClientRect().bottom > readingLine);
+    const current = links[first] ?? links[links.length - 1];
+    for (const link of links) {
+      if (link === current) link.setAttribute('aria-current', 'location');
+      else link.removeAttribute('aria-current');
+    }
+  }, {rootMargin: `-${readingLine}px 0px 0px`});
+  sections.forEach(section => observer.observe(section));
+}
 
 async function request(name) {
   // Generated assets and their metadata share stable URLs across data revisions.
@@ -64,7 +79,7 @@ const scoreLabels = {unconditional: 'Unconditional', conditional: 'Conditional',
 let manifest, targetProfiles, query, trees, selection, endpointMetrics, samplingTicket = 0;
 let samplingDensityFrames, conditions, conditionUI;
 const targetDensities = new Map();
-const samplingContourCache = new Map();
+const samplingDensityCache = new Map();
 const scoreCache = new Map();
 let resizeRequest, playbackRequest, fullSamplingView, samplePlot;
 let regionDrag, sweepRequest;
@@ -135,8 +150,8 @@ function updateControls() {
   $('sampling-strength').setAttribute('aria-valuetext', 'w = ' + state.w);
   $('sampling-weight').value = state.w;
   $('guided-label').textContent = `w = ${state.w}`;
-  $('guided-title').textContent = state.w === 0 ? 'Unconditional flow'
-    : state.w === 1 ? 'Conditional flow' : 'CFG flow';
+  $('guided-title').textContent = state.w === 0 ? 'Unconditional score'
+    : state.w === 1 ? 'Conditional score' : 'CFG';
   $('guided-subtitle').textContent = state.w === 1 ? (conditions.events[state.condition].model ? 'Conditional score · Gaussian start' : 'Exact conditional score · Gaussian start')
     : state.w === 0 ? 'Unconditional score · Gaussian start' : state.w < 1 ? 'Interpolated score · Gaussian start' : 'Extrapolated score · Gaussian start';
   const i = samplingFrame();
@@ -322,7 +337,7 @@ async function loadSampling() {
   pressed('[data-target-sigma]', spread, 'targetSigma');
   conditionUI.setNoise(spread, $('band-shading').value === 'regions');
   scoreCache.clear();
-  samplingContourCache.clear();
+  samplingDensityCache.clear();
   clearRegionDrag();
   selection = samplePlot = null;
   surface(sampleCanvas, 1);
@@ -389,7 +404,9 @@ function particleRow(values, frame, scratch) {
 function gridScores(frame, sigma, plot, density, lateDetail, scorePerCell, lattice) {
   const key = [frame, state.fieldView, plot.width, plot.height, plot.center, plot.bound].join(':');
   if (!scoreCache.has(key)) {
-    const arrows = plot.fieldPoints.map(point => ({point, fields: query(point, sigma, state.condition, state.w)}));
+    const scoreAt = query.bandGrid(lattice.xs, lattice.ys, plot.fieldPoints, sigma, state.condition, state.w)
+      ?? (point => query(point, sigma, state.condition, state.w));
+    const arrows = plot.fieldPoints.map(point => ({point, fields: scoreAt(point)}));
     if (density) {
       for (const arrow of arrows) {
         arrow.level = lattice.pointLevel?.(arrow.point) ?? 0;
@@ -445,7 +462,7 @@ function gridScoreNames(plot, point, fields, names, limit, clearSegment, scale, 
   });
 }
 
-// Space each flow independently, so toggling another overlay preserves its visible arrows.
+// Space each score field independently, so toggling another overlay preserves its visible arrows.
 function reserveCloseupArrow({neighbors, occupied}, plot, point, vector, radius, scale, slices) {
   const [vx, vy] = vector;
   const length = Math.hypot(vx, vy);
@@ -528,13 +545,13 @@ function drawScoreDetail(fields, location) {
 
 function samplingDensity(frame) {
   const key = `${selection.spread}:${frame}`;
-  if (!samplingContourCache.has(key)) {
+  if (!samplingDensityCache.has(key)) {
     const sigma = valueAt(manifest.noise, valueAt(manifest.displayFrames, frame));
     const density = samplingDensityAt(selection.densityFrames, Math.hypot(sigma, selection.spread));
-    samplingContourCache.set(key, {...density, contours: density.contours ?? cleanContours(density.values, density.meta)});
-    if (samplingContourCache.size > 10) samplingContourCache.delete(samplingContourCache.keys().next().value);
+    samplingDensityCache.set(key, density);
+    if (samplingDensityCache.size > 10) samplingDensityCache.delete(samplingDensityCache.keys().next().value);
   }
-  return samplingContourCache.get(key);
+  return samplingDensityCache.get(key);
 }
 
 function renderSampling() {
@@ -544,6 +561,7 @@ function renderSampling() {
   const sigma = valueAt(manifest.noise, valueAt(manifest.displayFrames, frame));
   const effectiveSigma = Math.hypot(sigma, spread);
   const density = samplingDensity(frame);
+  density.contours ??= cleanContours(density.values, density.meta);
   const {id, point} = state.sample;
   const location = id === null ? point : positions(trajectory, frame, id);
   const progress = frame / Math.max(1, manifest.displayFrames.length - 1);
@@ -687,7 +705,7 @@ function setFieldView(view) {
   pressed('[data-field-view]', view, 'fieldView');
   const guides = {
     full: 'Full grid keeps each arrow tip at the same plot coordinates as you zoom. The grid expands with the view and adds midpoints at 1.5×, 3×, 6× and 12× zoom.',
-    density: `Arrows are sampled inside the condition’s 95% density region, using a mask from up to ${maskLagFrames} saved frames earlier. Zoom in to see more detail inside a branch. Each flow keeps the same visibility rules when you turn other flows on.`,
+    density: `Arrows are sampled inside the condition’s 95% density region, using a mask from up to ${maskLagFrames} saved frames earlier. Zoom in to see more detail inside a branch. Each score field keeps its arrows when you turn on another field.`,
   };
   $('field-view-guide').textContent = guides[view];
 }
@@ -1012,7 +1030,10 @@ function connect() {
 
 for (const element of all('[data-tex]')) {
   if (globalThis.katex) {
-    globalThis.katex.render(element.dataset.tex, element, {throwOnError: false, output: 'htmlAndMathml'});
+    globalThis.katex.render(element.dataset.tex, element, {
+      displayMode: element.classList.contains('display-equation'),
+      throwOnError: false, output: 'htmlAndMathml',
+    });
   } else {
     element.textContent = element.dataset.tex;
   }
@@ -1063,4 +1084,5 @@ async function start() {
     samplingStatus(`Unable to load the explorer. Serve the repository over HTTP and check the generated data. ${error.message}`, false);
   }
 }
+trackReadingSection();
 start();

@@ -10,6 +10,62 @@ export function unpackConditionModel(models, {file, counts}, values) {
   });
 }
 
+// Along one horizontal grid row a Gaussian's log density is a quadratic in x.
+// Its successive mass ratios therefore differ by the constant exp(-precisionXX * pitch²).
+// Accumulate density and its two derivatives together, in the original plot coordinates.
+function addGaussianRows(moments, data, xs, ys, rowStart, rowEnd) {
+  const pitch = xs[1] - xs[0];
+  const rowPitch = ys[1] - ys[0];
+  const minLog = -80;
+  for (let i = 0; i < data.length; i += 6) {
+    const mx = data[i], my = data[i + 1], xx = data[i + 2], xy = data[i + 3], yy = data[i + 4];
+    const logPeak = data[i + 5], tilt = xy / xx, rowPrecision = yy - xy * tilt;
+    const stepX = xx * pitch, stepY = xy * pitch, curvature = stepX * pitch;
+    const decay = Math.exp(-curvature);
+    const yRadius = Math.sqrt(2 * (logPeak - minLog) / rowPrecision);
+    const firstRow = Math.max(0, Math.ceil((my - yRadius - ys[0]) / rowPitch));
+    const lastRow = Math.min(ys.length - 1, Math.floor((my + yRadius - ys[0]) / rowPitch));
+    for (let row = firstRow; row <= lastRow; row++) {
+      if (rowEnd[row] < rowStart[row]) continue;
+      const dy = my - ys[row];
+      const rowPeak = logPeak - 0.5 * rowPrecision * dy * dy;
+      if (rowPeak < minLog) continue;
+      const center = mx + tilt * dy;
+      const radius = Math.sqrt(2 * (rowPeak - minLog) / xx);
+      const first = Math.max(rowStart[row], Math.ceil((center - radius - xs[0]) / pitch));
+      const last = Math.min(rowEnd[row], Math.floor((center + radius - xs[0]) / pitch));
+      if (first > last) continue;
+      const dx = mx - xs[first];
+      let vx = xx * dx + xy * dy, vy = xy * dx + yy * dy;
+      let mass = Math.exp(logPeak - 0.5 * (dx * vx + dy * vy));
+      let ratio = Math.exp(vx * pitch - 0.5 * curvature);
+      let slot = 3 * (row * xs.length + first);
+      for (let col = first; col <= last; col++, slot += 3) {
+        moments[slot] += mass;
+        moments[slot + 1] += mass * vx;
+        moments[slot + 2] += mass * vy;
+        mass *= ratio;
+        ratio *= decay;
+        vx -= stepX;
+        vy -= stepY;
+      }
+    }
+  }
+}
+
+function bandFields(event, w, unconditional, logUnconditional, coreScore, logCore) {
+  const logCenter = Math.min(logCore - logUnconditional, -1e-12);
+  const logEdge = Math.log(-Math.expm1(logCenter));
+  const factor = event.positive ? 1 : -Math.exp(logCenter - logEdge);
+  const guidance = coreScore.map((v, i) => factor * (v - unconditional[i]));
+  const conditional = unconditional.map((v, i) => v + guidance[i]);
+  const logBand = event.positive ? logCenter : logEdge;
+  return {conditional, unconditional, guidance,
+    cfg: w === 0 ? unconditional : conditional.map((v, i) => v + (w - 1) * guidance[i]),
+    posterior: Math.exp(logBand),
+    logConditional: logUnconditional + logBand - Math.log(event.prior), logUnconditional};
+}
+
 // The prepared component coefficients are shared by all point queries at a noise level.
 export function makeScoreQuery(dataset, events = {}, spatialModels = new Map()) {
   const classes = {};
@@ -59,7 +115,7 @@ export function makeScoreQuery(dataset, events = {}, spatialModels = new Map()) 
     return { log: maximum + Math.log(mass), score: [x / mass, y / mass] };
   }
 
-  return function query(point, sigma, label, w) {
+  function query(point, sigma, label, w) {
     const tree = label === 'B' ? 'B' : 'A';
     const c = evaluate(point, coefficients(tree, sigma));
     const other = evaluate(point, coefficients(tree === 'A' ? 'B' : 'A', sigma));
@@ -74,16 +130,7 @@ export function makeScoreQuery(dataset, events = {}, spatialModels = new Map()) 
     const event = events[label];
     if (event?.model) {
       const core = evaluate(point, coefficients(event.model.file + '/0', sigma));
-      const logCenter = Math.min(core.log - logUnconditional, -1e-12);
-      const logEdge = Math.log(-Math.expm1(logCenter));
-      const factor = event.positive ? 1 : -Math.exp(logCenter - logEdge);
-      const guidance = core.score.map((v, i) => factor * (v - unconditional[i]));
-      const conditional = unconditional.map((v, i) => v + guidance[i]);
-      const logBand = event.positive ? logCenter : logEdge;
-      return {conditional, unconditional, guidance,
-        cfg: w === 0 ? unconditional : conditional.map((v, i) => v + (w - 1) * guidance[i]),
-        posterior: Math.exp(logBand),
-        logConditional: logUnconditional + logBand - Math.log(event.prior), logUnconditional};
+      return bandFields(event, w, unconditional, logUnconditional, core.score, core.log);
     }
     const subset = event?.ranges;
     const selected = subset ? evaluate(point, coefficients(label, sigma)) : c;
@@ -94,5 +141,35 @@ export function makeScoreQuery(dataset, events = {}, spatialModels = new Map()) 
       : c.score.map((s, i) => posteriorOther * (s - other.score[i]));
     const cfg = w === 0 ? unconditional : selected.score.map((s, i) => s + (w - 1) * guidance[i]);
     return {conditional: selected.score, unconditional, guidance, cfg, posterior, logConditional, logUnconditional};
+  }
+
+  // Both band conditions use the same joint and centerline mixtures.
+  query.bandGrid = function(xs, ys, points, sigma, label, w) {
+    const event = events[label];
+    if (!event?.model || !points.length || xs.length < 2 || ys.length < 2) return null;
+    const dx = xs[1] - xs[0], dy = ys[1] - ys[0];
+    const rowStart = new Int32Array(ys.length).fill(xs.length);
+    const rowEnd = new Int32Array(ys.length).fill(-1);
+    for (const [x, y] of points) {
+      const row = Math.round((y - ys[0]) / dy), col = Math.round((x - xs[0]) / dx);
+      rowStart[row] = Math.min(rowStart[row], col);
+      rowEnd[row] = Math.max(rowEnd[row], col);
+    }
+    const joint = new Float64Array(3 * xs.length * ys.length);
+    const core = new Float64Array(joint.length);
+    addGaussianRows(joint, coefficients('A', sigma), xs, ys, rowStart, rowEnd);
+    addGaussianRows(joint, coefficients('B', sigma), xs, ys, rowStart, rowEnd);
+    addGaussianRows(core, coefficients(event.model.file + '/0', sigma), xs, ys, rowStart, rowEnd);
+    const tail = Math.exp(-28);
+    return point => {
+      const col = Math.round((point[0] - xs[0]) / dx), row = Math.round((point[1] - ys[0]) / dy);
+      const i = 3 * (row * xs.length + col);
+      const u = joint[i], c = core[i];
+      // Deep in either tail, tiny terms can matter after normalization. Use log-sum-exp there.
+      if (u < tail || c < tail) return query(point, sigma, label, w);
+      return bandFields(event, w, [joint[i + 1] / u, joint[i + 2] / u], Math.log(u) - Math.LN2,
+        [core[i + 1] / c, core[i + 2] / c], Math.log(c));
+    };
   };
+  return query;
 }
