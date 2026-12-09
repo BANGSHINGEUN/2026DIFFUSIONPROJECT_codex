@@ -1,6 +1,6 @@
 # CFG 시각화 프로젝트 인수인계
 
-저장소는 [BANGSHINGEUN/2026DIFFUSIONPROJECT_codex](https://github.com/BANGSHINGEUN/2026DIFFUSIONPROJECT_codex)입니다. 최초 인수인계 직전의 구현은 `92334de`이며, 기본 브랜치는 `main`입니다. 실행, 데이터 재생성, 출처의 상세 안내는 [README.md](README.md)와 [NOTICE.md](NOTICE.md)에 있습니다.
+저장소는 [BANGSHINGEUN/2026_diffusion_project](https://github.com/BANGSHINGEUN/2026_diffusion_project)입니다. 최초 인수인계 직전의 구현은 `92334de`이며, 기본 브랜치는 `main`입니다. 실행, 데이터 재생성, 출처의 상세 안내는 [README.md](README.md)와 [NOTICE.md](NOTICE.md)에 있습니다.
 
 ## 프로젝트가 보여 주려는 것
 

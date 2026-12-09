@@ -1,6 +1,6 @@
 # How CFG steers samples
 
-[Open the interactive visualization](https://bangshingeun.github.io/2026DIFFUSIONPROJECT_codex/)
+[Open the interactive visualization](https://bangshingeun.github.io/2026_diffusion_project/)
 
 Why can stronger classifier-free guidance (CFG) make a generated dog easier to recognize while making a batch of dogs look more alike? This project follows the same 1,200 samples through a two-dimensional diffusion model. A sample matches the request when it reaches one of the selected branches. Even when all the samples reach those branches, their final positions can cluster in just a few places.
 
@@ -32,7 +32,7 @@ The final figure uses the same starting dots and target noise in every column.
 
 **Fidelity** counts a hit when the most probable branch group at the endpoint belongs to the subtree. **Diversity** uses every endpoint. A Gaussian kernel density estimate with bandwidth 0.04 gives the cloud’s effective area, the area of a uniform distribution with the same entropy.
 
-Raising $w$ from 1 to 8 puts 46 more samples on target while shrinking their effective area by 26%. The shared root also belongs to the requested subtree, but it gives little evidence for that condition because other branches meet there. Under stronger guidance, dots cluster farther along the selected fork. [Compare the endpoint figures](https://bangshingeun.github.io/2026DIFFUSIONPROJECT_codex/#conclusion)
+Raising $w$ from 1 to 8 puts 46 more samples on target while shrinking their effective area by 26%. The shared root also belongs to the requested subtree, but it gives little evidence for that condition because other branches meet there. Under stronger guidance, dots cluster farther along the selected fork. [Compare the endpoint figures](https://bangshingeun.github.io/2026_diffusion_project/#conclusion)
 
 ## Implementation
 
