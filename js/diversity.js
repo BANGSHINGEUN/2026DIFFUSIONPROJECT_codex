@@ -1,5 +1,5 @@
-import {conditionMeasure, selectedShare} from './conditions.js?v=23';
-import {chart, number} from './plots.js?v=23';
+import {conditionMeasure, selectedShare} from './conditions.js?v=27';
+import {chart, number} from './plots.js?v=26';
 
 const d3 = globalThis.d3;
 const percent = d3.format('.1%');

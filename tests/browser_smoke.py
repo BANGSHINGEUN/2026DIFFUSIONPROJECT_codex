@@ -1,11 +1,15 @@
 """Exercise the published static entry point with Chromium and Playwright."""
 import argparse
+from collections import Counter
+import gzip
 from pathlib import Path
 import re
 import sys
+from urllib.parse import urljoin
 
 import numpy as np
 from playwright.sync_api import expect, sync_playwright
+from scipy.ndimage import map_coordinates
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "python"))
 from dataset import segment_geometry, trees
@@ -42,11 +46,39 @@ def run(url, executable):
 
         expect(sampling.locator(".load-status")).to_be_empty()
         assert not page.evaluate("performance.getEntriesByType('resource').some(r => r.name.includes('density-A-8'))")
-        condition = sampling.get_by_label("Tree condition")
-        expect(condition).to_have_value("A")
-        expect(condition.locator("option")).to_have_count(8)
-        expect(page.locator("#condition-preview path.in-condition")).to_have_count(127)
-        condition.select_option("A")
+        condition = sampling.get_by_role("radiogroup", name="Tree condition")
+        active_condition = condition.locator("input:checked")
+        diversity_condition = page.locator("#diversity-condition input:checked")
+
+        def choose_condition(key, group=condition):
+            group.locator(f'input[value="{key}"] + img').click()
+
+        expect(active_condition).to_have_value("A")
+        all_paths = sampling.get_by_role("button", name="All trajectories", exact=True)
+        expect(all_paths).to_have_attribute("aria-pressed", "true")
+        expect(sampling.locator("#cohort-key")).to_be_visible()
+        expect(sampling.locator("#cohort-key span")).to_have_text(["A left", "A right", "B left", "B right"])
+        assert page.url == url
+        all_paths.click()
+        expect(condition.get_by_role("radio")).to_have_count(8)
+        expect(condition.locator('input:checked + img')).to_have_attribute("data-preview", "A")
+        expect(sampling.locator(".condition-picker #target-noise button")).to_have_count(6)
+        thumbnails = condition.locator("img[data-preview][src]")
+        expect(thumbnails).to_have_count(8)
+        low_noise_cards = thumbnails.evaluate_all("cards => cards.map(card => card.src)")
+        assert len(set(low_noise_cards)) == 8
+        for picker in page.locator(".condition-options").all():
+            strips = picker.locator(".condition-cross-section")
+            fills = strips.evaluate_all("""strips => Object.fromEntries(strips.map(strip => [
+                strip.closest('label').querySelector('input').value,
+                Array.from(strip.querySelectorAll('rect'), rect => rect.getAttribute('fill'))
+            ]))""")
+            assert set(fills) == {"core", "edge"}
+            assert fills["core"][0] != fills["core"][1] and fills["core"] == fills["edge"][::-1]
+        coverage_icons = sampling.locator(".score-key [data-field-view] svg > path")
+        arrow_counts = coverage_icons.evaluate_all("paths => paths.map(p => p.getAttribute('d').split('M').length - 1)")
+        assert len(arrow_counts) == 2 and 0 < arrow_counts[1] < arrow_counts[0]
+        choose_condition("A")
         distribution.scroll_into_view_if_needed()
         ready()
         page.evaluate("window.scrollTo(0, 0)")
@@ -56,11 +88,18 @@ def run(url, executable):
         expect(sampling.locator(".toolbar [data-overlay]")).to_have_count(0)
         expect(page.locator("#condition")).to_have_text("Nonzero residual detected")
         expect(sampling.locator("canvas")).to_have_count(1)
+        expect(sampling.get_by_role("button", name="Density region", exact=True)).to_have_attribute("aria-pressed", "true")
+        expect(sampling.locator("#field-view-caption")).to_contain_text("Density region · mask at step")
+        expect(sampling.locator("#field-view-guide")).to_contain_text("95% density region")
+        choose(sampling, "Full grid")
         expect(sampling.locator("#field-view-caption")).to_have_text("Full grid · 0.004 plot units per score unit")
-        expect(sampling.locator("#sampling-plot-guide")).to_contain_text("Full grid keeps each arrow tip at the same plot coordinates as you zoom.")
+        expect(sampling.locator("#field-view-guide")).to_contain_text("Full grid keeps each arrow tip")
         guided = sampling.locator("#guided")
         bounds = guided.bounding_box()
-        assert bounds["width"] > 700 and abs(bounds["width"] - bounds["height"]) < 1
+        assert bounds["width"] > 1000 and bounds["width"] > 1.5 * bounds["height"]
+        detail = sampling.locator(".sampling-viewport #score-detail")
+        expect(detail).to_be_hidden()
+        expect(sampling.locator("[data-field-view]")).to_have_count(2)
         for section in [*sections, page.locator("#diversity")]:
             expect(section.locator("[data-control=strength]")).to_have_attribute("step", "0.001")
             expect(section.locator("[data-control=strength]")).to_have_attribute("max", "16")
@@ -128,26 +167,37 @@ def run(url, executable):
             return stroke.apply(this, args);
           };
         }""")
-        trajectory = page.get_by_label("Selected particle paths", exact=True)
-        trajectory.uncheck()
-        count_without_path = page.evaluate("window.plotStrokes.splice(0).length")
-        trajectory.check()
-        assert page.evaluate("window.plotStrokes.splice(0).length") == count_without_path + 7
-        expect(page.locator("#path-legend [data-path-weight]")).to_have_count(7)
-        expect(page.locator('#path-legend [aria-current=true]')).to_have_text("w = 1")
-        all_paths = sampling.get_by_role("button", name="All trajectories", exact=True)
+        expect(sampling.get_by_role("checkbox", name="Selected particle paths")).to_have_count(0)
+        expect(sampling.locator("#path-legend")).to_be_hidden()
         expect(all_paths).to_have_attribute("aria-pressed", "false")
         all_paths.click()
         strokes = page.evaluate("window.plotStrokes.splice(0).filter(s => s.segments === 64)")
         final_paths = [s for s in strokes if abs(s["width"] - 0.8) < 1e-5]
         assert len(final_paths) == 1200
-        selected_path = next(s for s in strokes if s["width"] == 3)
-        assert any(path["start"] == selected_path["start"] and path["last"] == selected_path["last"] for path in final_paths)
+        swatches = sampling.locator("#cohort-key span")
+        expect(swatches).to_have_text(["A left", "A right", "B left", "B right"])
+        stroke_colors = swatches.evaluate_all("""elements => {
+          const ctx = document.createElement('canvas').getContext('2d');
+          return elements.map(el => {
+            ctx.strokeStyle = el.style.getPropertyValue('--dot') + '24';
+            return ctx.strokeStyle;
+          });
+        }""")
+        assert Counter(path["color"] for path in final_paths) == dict(zip(stroke_colors, [294, 315, 298, 293]))
+        assert not any(s["width"] >= 1.7 for s in strokes)
         choose(sampling, "Fit view")
         fitted_paths = page.evaluate("window.plotStrokes.splice(0).filter(s => Math.abs(s.width - 0.8) < 1e-5)")
         assert len(fitted_paths) == 1200
-        assert all(24 <= x <= bounds["width"] - 24 and 24 <= y <= bounds["height"] - 24
-                   for s in fitted_paths for x, y in (s["start"], s["last"]))
+        expect(auto).not_to_be_checked()
+        expect(sampling.locator("#sampling-zoom")).to_have_value("1")
+        expect(sampling.locator("#sampling-noise")).to_contain_text("t = 0")
+        # Fit keeps the origin centered and the vertical span at three plot units.
+        width, height = guided.evaluate("c => [c.clientWidth, c.clientHeight]")
+        coords = re.search(r"\(x, y\) = \(([-.\d]+), ([-.\d]+)\)", text("#particle-description"))
+        x, y = map(float, coords.groups())
+        unit = (height - 48) / 3
+        np.testing.assert_allclose(page.evaluate("window.sampleMarker"),
+                                   [width / 2 + x * unit, height / 2 - y * unit], atol=1)
         all_paths.click()
         assert not page.evaluate("window.plotStrokes.splice(0).some(s => s.width < 1 && s.segments === 64)")
         expect(page.locator("#condition")).to_contain_text("R ≡ 0")
@@ -159,7 +209,7 @@ def run(url, executable):
         assert not page.evaluate("window.plotStrokes.some(s => s.color === '#49755e')")
         def field_anchors():
             return page.evaluate("""window.plotStrokes.splice(0)
-              .filter(entry => entry.color === '#299765' && entry.width < 2).map(entry => entry.start)""")
+              .filter(entry => entry.color === '#267bb8' && entry.width < 2).map(entry => entry.start)""")
 
         anchors = field_anchors()
         assert len(anchors) >= 81
@@ -180,13 +230,13 @@ def run(url, executable):
         expect(sampling.get_by_role("slider", name="Zoom", exact=True)).to_have_value("1")
         assert field_anchors() == anchors
         sample_slider = page.locator("#sampling-frame")
-        choose(sampling, "Play sampling animation")
+        choose(sampling, "Play time")
         page.wait_for_function("document.querySelector('#sampling-frame').valueAsNumber > 2 && !Number.isInteger(document.querySelector('#sampling-frame').valueAsNumber)")
-        choose(sampling, "Pause sampling animation")
+        choose(sampling, "Pause time")
         assert float(sample_slider.input_value()) > 0
         expect(page.locator("#sampling-density-guide")).to_contain_text("density of the selected condition")
         assert text("#particle-heading") == "Particle 4"
-        condition.select_option("subtree")
+        choose_condition("subtree")
         ready()
         strength(consistency, 0)
         ready()
@@ -194,7 +244,7 @@ def run(url, executable):
         expect(page.locator("#condition")).to_contain_text("R ≡ 0")
         for section in sections:
             if section is sampling:
-                expect(condition).to_have_value("subtree")
+                expect(active_condition).to_have_value("subtree")
             else:
                 expect(section.get_by_role("button", name="Class B")).to_have_count(0)
             expect(section.locator("[data-control=strength]")).to_have_value("0")
@@ -247,7 +297,7 @@ def run(url, executable):
                                        [c[0, 0], u[0]], atol=1e-9)
 
         diversity = page.locator("#diversity")
-        diversity.get_by_label("Tree condition").select_option("A")
+        choose_condition("A", diversity.get_by_role("radiogroup", name="Tree condition"))
         strength(diversity, 8)
         ready()
         expect(diversity.locator("#diversity-effective")).to_have_text("5.64 → 3.08")
@@ -265,8 +315,10 @@ def run(url, executable):
         traced_id = profile["examples"][0][destination]
         expect(page.locator("#particle-heading")).to_have_text(f"Particle {traced_id + 1}")
         expect(page.locator("#sampling-noise")).to_contain_text("t = 0")
-        expect(sampling.get_by_role("button", name="Selected point", exact=True)).to_have_attribute("aria-pressed", "true")
+        expect(sampling.get_by_role("button", name="Full grid", exact=True)).to_have_attribute("aria-pressed", "true")
+        expect(detail).to_be_visible()
         expect(page.locator('#path-legend [data-path-weight="1"]')).to_have_text("w = 1 ends in Trunk")
+        expect(page.locator("#path-legend [data-path-weight]")).to_have_count(7)
         expect(page.locator('#path-legend [data-path-weight="8"]')).to_have_text("w = 8 ends in " + stats["branches"][destination]["label"])
         page.evaluate("window.plotStrokes.length = 0")
         sampling.locator("#sampling-frame").fill("15")
@@ -382,7 +434,7 @@ def run(url, executable):
         sampling.get_by_role("checkbox", name="Auto zoom").uncheck()
         choose(sampling, "Example point")
         expect(noise).to_have_value("28")
-        expect(page.locator("#particle-heading")).to_have_text("Free probe")
+        expect(page.locator("#particle-heading")).to_have_text("Pinned point")
         choose(sampling, "Unconditional flow")
         page.evaluate("window.plotStrokes.length = 0")
         choose(sampling, "CFG flow")
@@ -407,56 +459,46 @@ def run(url, executable):
         plot_pixels = min(canvas_size) - 48
         pixels_per_unit = plot_pixels / 3  # At 1× the domain is [-1.5, 1.5].
         full_scale = .004 * pixels_per_unit
-        for color, score in [("#cb6255", uncond), ("#299765", cond), ("#9865c4", 4 * cond - 3 * uncond)]:
+        for color, score in [("#cb6255", uncond), ("#267bb8", cond), ("#13733e", 4 * cond - 3 * uncond)]:
             np.testing.assert_allclose(delta(field, color), full_scale * score, rtol=1e-9, atol=1e-9)
         assert all(vector["start"] == field["#cb6255"]["start"] for vector in field.values())
         assert len(addition) == 2 and addition[0]["start"] == field["#cb6255"]["end"]
-        np.testing.assert_allclose(addition[0]["end"], field["#299765"]["end"], atol=1e-9)
-        np.testing.assert_allclose(addition[1]["start"], field["#299765"]["end"], atol=1e-9)
-        np.testing.assert_allclose(addition[1]["end"], field["#9865c4"]["end"], atol=1e-9)
-        for weight, reference in [(0, "#cb6255"), (1, "#299765")]:
+        np.testing.assert_allclose(addition[0]["end"], field["#267bb8"]["end"], atol=1e-9)
+        np.testing.assert_allclose(addition[1]["start"], field["#267bb8"]["end"], atol=1e-9)
+        np.testing.assert_allclose(addition[1]["end"], field["#13733e"]["end"], atol=1e-9)
+        for weight, reference in [(0, "#cb6255"), (1, "#267bb8")]:
             strength(sampling, weight)
             ready()
             coincident = highlighted_fields()
-            assert coincident["#9865c4"] == coincident[reference]
+            assert coincident["#13733e"] == coincident[reference]
         strength(sampling, 8)
         ready()
         stronger = highlighted_fields()
         assert stronger["#cb6255"] == field["#cb6255"]
-        assert stronger["#299765"] == field["#299765"]
-        np.testing.assert_allclose(delta(stronger, "#9865c4"), full_scale * (8 * cond - 7 * uncond), atol=1e-9)
-        choose(sampling, "Selected point")
-        assert not page.evaluate("""window.plotStrokes.some(s =>
-          ['#299765', '#cb6255', '#9865c4'].includes(s.color) && s.width < 2)""")
-        caption = text("#field-view-caption")
-        probe_scores = highlighted_fields()
-        scale = np.linalg.norm(delta(probe_scores, "#299765")) / np.linalg.norm(cond)
-        for color in stronger:
-            np.testing.assert_allclose(delta(probe_scores, color), scale / full_scale * delta(stronger, color), atol=1e-9)
-        strength(sampling, 4)
-        ready()
-        assert text("#field-view-caption") == caption
-        np.testing.assert_allclose(delta(highlighted_fields(), "#9865c4"), scale * (4 * cond - 3 * uncond), atol=1e-9)
-        expect(sampling.locator("#field-view-caption")).to_contain_text("px per score unit")
-        # The selected point uses the same screen-space vectors at every zoom.
-        for zoom in (0.5, 2, 1):
-            page.evaluate("window.plotStrokes.length = 0")
-            sampling.locator("#sampling-zoom").fill(str(zoom))
-            connectors = page.evaluate("window.plotStrokes.filter(s => s.color === '#345978' && s.dashed)")
-            arrows = highlighted_fields()
-            for color, expected in [("#cb6255", uncond), ("#299765", cond), ("#9865c4", 4 * cond - 3 * uncond)]:
-                np.testing.assert_allclose(delta(arrows, color), scale * expected, atol=1e-9)
-            assert len(connectors) == 2
-            for segment, (a, b) in zip(connectors, [("#cb6255", "#299765"), ("#299765", "#9865c4")]):
-                np.testing.assert_allclose(segment["start"], arrows[a]["end"], atol=1e-9)
-                np.testing.assert_allclose(segment["end"], arrows[b]["end"], atol=1e-9)
-        strength(sampling, 8)
-        ready()
+        assert stronger["#267bb8"] == field["#267bb8"]
+        np.testing.assert_allclose(delta(stronger, "#13733e"), full_scale * (8 * cond - 7 * uncond), atol=1e-9)
+        # The inset has its own calibrated scale and leaves the full field in place.
+        expect(detail).to_be_visible()
+        def inset_vectors():
+            return np.array(detail.locator(".tips circle").evaluate_all("""els => {
+              const origin = document.querySelector('#detail-vectors .origin');
+              return els.map(e => ['cx', 'cy'].map(k => +e.getAttribute(k) - +origin.getAttribute(k)));
+            }"""))
+        for weight in (4, 8):
+            strength(sampling, weight)
+            ready()
+            vectors = inset_vectors()
+            scale = np.linalg.norm(vectors[1]) / np.linalg.norm(cond)
+            np.testing.assert_allclose(vectors, scale * np.array([uncond, cond, weight*cond + (1-weight)*uncond]), atol=1e-9)
+            for zoom in (0.5, 2, 1):
+                sampling.locator("#sampling-zoom").fill(str(zoom))
+                np.testing.assert_allclose(inset_vectors(), vectors, atol=1e-9)
+        page.evaluate("window.plotStrokes.length = 0")
         choose(sampling, "Full grid")
 
         def full_grid_arrows():
             return page.evaluate("""window.plotStrokes.filter(s => s.width < 2 && (s.segments === 1 || s.segments === 3)
-              && ['#cb6255', '#299765', '#9865c4'].includes(s.color))""")
+              && ['#cb6255', '#267bb8', '#13733e'].includes(s.color))""")
 
         def assert_full_grid(arrows, zoom, center, world_spacing):
             unit = pixels_per_unit * zoom
@@ -465,9 +507,9 @@ def run(url, executable):
             for axis in (0, 1):
                 lines = np.unique(np.round(starts[:, axis], 7))
                 # The two edge cells can be partial when zooming around the mouse.
-                assert np.ceil(plot_pixels / pitch) - 1 <= len(lines) <= np.ceil(plot_pixels / pitch)
+                assert np.ceil((canvas_size[axis] - 48) / pitch) - 1 <= len(lines) <= np.ceil((canvas_size[axis] - 48) / pitch)
                 np.testing.assert_allclose(np.diff(lines), pitch, atol=1e-6)
-            for color, weight in [("#cb6255", 0), ("#299765", 1), ("#9865c4", 8)]:
+            for color, weight in [("#cb6255", 0), ("#267bb8", 1), ("#13733e", 8)]:
                 vectors = [s for s in arrows if s["color"] == color]
                 origins = np.array([s["start"] for s in vectors])
                 points = center + (origins - canvas_size / 2) * [1, -1] / unit
@@ -475,7 +517,7 @@ def run(url, executable):
                 np.testing.assert_allclose(indices, np.rint(indices), atol=1e-8)
                 displacement = .004 * gmm.cfg_score(points, sigma, 0, weight)
                 # Compare the actual painted tips in plot coordinates, including shafts that leave the viewport.
-                edge = center + np.sign(displacement) * (1.5 / zoom)
+                edge = center + np.sign(displacement) * (canvas_size - 48) / (2 * unit)
                 edge_fraction = np.full_like(displacement, np.inf)
                 np.divide(edge - points, displacement, out=edge_fraction, where=displacement != 0)
                 fraction = np.minimum(1, edge_fraction.min(axis=1))
@@ -530,15 +572,14 @@ def run(url, executable):
         assert page.locator("#probe-values strong").all_inner_texts() == readout
         assert not page.evaluate("window.fieldWindows.length")
         limit = float(re.search(r"≤ ([\d.]+) units", text("#field-view-caption")).group(1))
-        grid_size = int(re.search(r"(\d+) × \d+ grid", text("#field-view-caption")).group(1))
+        grid_size = int(re.search(r"\d+ × (\d+) grid", text("#field-view-caption")).group(1))
         vectors = page.evaluate("""window.plotStrokes.filter(({color, width, dashed}) =>
-          color === '#9865c4' && width < 2 && !dashed).map(({start, end}) => [start, end])""")
+          color === '#13733e' && width < 2 && !dashed).map(({start, end}) => [start, end])""")
         assert vectors
         assert page.evaluate("window.plotStrokes.some(s => s.dashed && s.color === '#637d92')")
-        assert limit > 80
-        side = guided.evaluate("el => el.clientWidth")
+        assert abs(limit - 2.4 * plot_pixels / 22) < .1
         def grid_coords(starts):
-            return (np.array(starts) - side / 2) * np.array([1, -1]) * (3 / (side - 48))
+            return (np.array(starts) - canvas_size / 2) * np.array([1, -1]) / pixels_per_unit
 
         starts, ends = map(np.array, zip(*vectors))
         scale = float(re.search(r"([\d.]+) px/unit", text("#field-view-caption")).group(1))
@@ -559,7 +600,6 @@ def run(url, executable):
           return [...results, test([26,36],[37,36]), closeup([26,36],[37,36])];
         }""")
         assert clear == [True, False, False, True, True, False]
-        detail = page.locator("#score-detail")
         expect(detail).to_be_visible()
         for weight in [0, 0.5, 1, 4, 8]:
             page.evaluate("window.plotStrokes.length = 0")
@@ -571,7 +611,7 @@ def run(url, executable):
             expect(detail.locator(".scale-label")).to_contain_text("score units")
 
         def assert_density_overlays_match():
-            buttons = {"#299765": "Conditional flow", "#cb6255": "Unconditional flow", "#9865c4": "CFG flow"}
+            buttons = {"#267bb8": "Conditional flow", "#cb6255": "Unconditional flow", "#13733e": "CFG flow"}
 
             def strokes(color):
                 return page.evaluate("""color => window.plotStrokes.filter(s => s.color === color && !s.dashed)
@@ -590,25 +630,59 @@ def run(url, executable):
             return combined
 
         combined = assert_density_overlays_match()
-        # At a point with an over-limit CFG score, enabling it must preserve the conditional arrow.
-        starts = [start for start, _, width in combined["#299765"] if width < 2]
+        # The pin shows the complete comparison even where the density field omits a long CFG arrow.
+        starts = [start for start, _, width in combined["#267bb8"] if width < 2]
         lengths = np.linalg.norm(gmm.cfg_score(grid_coords(starts), sigma, 0, 8), axis=1)
         x, y = next(point for point, length in zip(starts, lengths) if length > limit)
+        detail.get_by_role("button", name="Close score details").click()
+        expect(detail).to_be_hidden()
+        choose(sampling, "CFG flow")
         choose(sampling, "CFG flow")
         expect(detail).to_be_hidden()
+        for name in ("CFG flow", "Conditional flow", "Unconditional flow"):
+            choose(sampling, name)
+        page.evaluate("window.plotStrokes.length = 0")
         guided.click(position={"x": x, "y": y})
-        cond_row = page.locator("#probe-values li").filter(has_text=re.compile(r"^Conditional"))
-        expect(cond_row).not_to_contain_text("hidden")
-        choose(sampling, "CFG flow")
-        expect(cond_row).not_to_contain_text("hidden")
-        expect(page.locator("#probe-values li").filter(has_text=re.compile(r"^CFG"))).to_contain_text("hidden")
+        expect(detail).to_be_visible()
+        expect(page.locator("#path-legend")).to_be_hidden()
+        expect(page.locator("#probe-values strong")).to_have_count(3)
+        expect(page.locator("#probe-values small")).to_have_count(0)
+        placed = highlighted_fields()
+        assert set(placed) == {"#cb6255", "#267bb8", "#13733e"}
+        for arrow in placed.values():
+            np.testing.assert_allclose(arrow["start"], [x, y], atol=1.1)
+        guided.press("Escape")
+        expect(detail).to_be_hidden()
+        assert highlighted_fields() == placed
+        # Switching coverage must preserve all three painted shafts, even with the legend closed.
+        for zoom in (0.5, 1):
+            zoom_slider.fill(str(zoom))
+            density_pin = highlighted_fields()
+            assert set(density_pin) == set(placed)
+            choose(sampling, "Full grid")
+            assert highlighted_fields() == density_pin
+            choose(sampling, "Density region")
+            assert highlighted_fields() == density_pin
+        strength(sampling, 2)
+        adjusted = highlighted_fields()
+        assert adjusted["#267bb8"] == placed["#267bb8"]
+        assert adjusted["#cb6255"] == placed["#cb6255"]
+        np.testing.assert_allclose(delta(adjusted, "#13733e"),
+                                   2 * delta(placed, "#267bb8") - delta(placed, "#cb6255"), atol=1e-8)
+        noise.fill("32")
+        advanced = highlighted_fields()
+        assert all(arrow["start"] == placed["#cb6255"]["start"] for arrow in advanced.values())
+        noise.fill("28")
+        strength(sampling, 8)
+        for name in ("CFG flow", "Conditional flow", "Unconditional flow"):
+            choose(sampling, name)
         choose(sampling, "Example point")
         # A small zoom around 1× retains nearby arrows and reversing the zoom restores the field.
         zoom_frames = {}
         for zoom in [.99, 1, 1.01, 2.7, 3, 2.7, 1.01, 1, .99, 1]:
             page.evaluate("window.plotStrokes.length = 0")
             zoom_slider.fill(str(zoom))
-            arrows = [s for s in full_grid_arrows() if s["color"] == "#9865c4"]
+            arrows = [s for s in full_grid_arrows() if s["color"] == "#13733e"]
             assert arrows
             if zoom in zoom_frames:
                 assert arrows == zoom_frames[zoom]
@@ -625,11 +699,11 @@ def run(url, executable):
         highlighted_fields()
         choose(sampling, "Final")
         expect(sampling.locator("#field-view-caption")).to_contain_text("mask at step 122")
-        final_grid = int(re.search(r"(\d+) × \d+ grid", text("#field-view-caption")).group(1))
+        final_grid = int(re.search(r"\d+ × (\d+) grid", text("#field-view-caption")).group(1))
         assert grid_size < final_grid <= 43
         expect(sampling.locator("#field-view-caption")).to_contain_text(f"≤ {limit:g} units")
         final_count = page.evaluate("""window.plotStrokes.filter(({color, width, dashed}) =>
-          color === '#9865c4' && width < 2 && !dashed).length""")
+          color === '#13733e' && width < 2 && !dashed).length""")
         assert final_count > 0
         # Zoom into a branch and compare the painted origins with the Full grid at the same camera pose.
         guided.scroll_into_view_if_needed()
@@ -660,19 +734,19 @@ def run(url, executable):
         choose(sampling, "Full grid")
         assert not page.evaluate("window.fieldWindows.length")
         assert page.evaluate("""limit => window.plotStrokes.some(({color, width, dashed, start, end}) =>
-          color === '#9865c4' && width < 2 && !dashed
+          color === '#13733e' && width < 2 && !dashed
             && Math.hypot(end[0] - start[0], end[1] - start[1]) > limit)""", limit)
         expect(noise).to_have_value("28")
         assert highlighted_fields() == stronger
         choose(sampling, "CFG flow")
-        assert page.evaluate("window.plotStrokes.every(stroke => !stroke.dashed)")
-        assert set(highlighted_fields()) == {"#299765", "#cb6255"}
-        choose(sampling, "Play sampling animation")
+        assert not page.evaluate("window.plotStrokes.some(s => s.dashed && s.color === '#637d92')")
+        assert set(highlighted_fields()) == {"#267bb8", "#cb6255", "#13733e"}
+        choose(sampling, "Play time")
         choose(sampling, "0.16")
         ready()
-        expect(sampling.get_by_role("button", name="Pause sampling animation")).to_be_visible()
+        expect(sampling.get_by_role("button", name="Pause time")).to_be_visible()
         page.wait_for_function("Number(document.getElementById('sampling-frame').value) > 28")
-        choose(sampling, "Pause sampling animation")
+        choose(sampling, "Pause time")
 
         # Every strength in the sweep changes all paths while diffusion time stays fixed.
         choose(sampling, "Final")
@@ -711,8 +785,32 @@ def run(url, executable):
         page.wait_for_timeout(180)
         expect(sampling.locator("#sampling-strength")).to_have_value(stopped)
 
+        # The two transports hand playback to one another without moving the paused axis.
+        sample_slider.fill("21.5")
+        choose(sampling, "w = 0")
+        expect(sampling.locator("#sampling-strength")).to_have_value("0")
+        expect(noise).to_have_value("21.5")
+        choose(sampling, "Play w")
+        page.wait_for_function("document.querySelector('#sampling-strength').valueAsNumber > 0.1")
+        expect(noise).to_have_value("21.5")
+        choose(sampling, "Play time")
+        expect(playback).to_have_attribute("aria-pressed", "false")
+        held_weight = sampling.locator("#sampling-strength").input_value()
+        page.wait_for_function("document.querySelector('#sampling-frame').valueAsNumber > 22")
+        expect(sampling.locator("#sampling-strength")).to_have_value(held_weight)
+        choose(sampling, "Play w")
+        expect(sampling.get_by_role("button", name="Play time")).to_have_attribute("aria-pressed", "false")
+        held_frame = noise.input_value()
+        choose(sampling, "w = 16")
+        expect(sampling.locator("#sampling-strength")).to_have_value("16")
+        expect(playback).to_have_attribute("aria-pressed", "false")
+        expect(noise).to_have_value(held_frame)
+        choose(sampling, "Final")
         choose(sampling, "0.32")
         ready()
+        high_noise_cards = thumbnails.evaluate_all("cards => cards.map(card => card.src)")
+        assert len(high_noise_cards) == 8 and all(a != b for a, b in zip(low_noise_cards, high_noise_cards))
+        expect(page.locator("#diversity [data-preview-noise]")).to_contain_text("0.32")
         paths8 = displayed_paths(8)
         paths16 = displayed_paths(16)
         np.testing.assert_allclose(paths8[:, 0], paths16[:, 0], atol=1e-8)
@@ -782,7 +880,7 @@ def run(url, executable):
             np.testing.assert_allclose(row["fields"]["cfg"],score,atol=1e-8)
             np.testing.assert_allclose(row["fields"]["posterior"],probability,atol=1e-10)
         # The whole-tree event must leave every displayed trajectory invariant under w.
-        condition.select_option("all")
+        choose_condition("all")
         ready()
         choose(sampling, "Final")
         expect(page.locator("#condition-size")).to_contain_text("254 of 254")
@@ -790,9 +888,10 @@ def run(url, executable):
         fixed = displayed_paths(0)
         np.testing.assert_array_equal(fixed, displayed_paths(16))
         expect(page.locator("#condition-rows tr")).to_have_count(8)
-        assert condition.locator('option').evaluate_all('items => items.map(x => x.value)') == [
+        assert condition.get_by_role('radio').evaluate_all('items => items.map(x => x.value)') == [
             'all','A','subtree','root-to-tip','thick-root','slender-stems','core','edge']
         choose(sampling, "0.01")
+        assert thumbnails.evaluate_all("cards => cards.map(card => card.src)") == low_noise_cards
         auto.uncheck()
         choose(sampling, "Reset")
         choose(sampling, "Final")
@@ -804,37 +903,56 @@ def run(url, executable):
             # composited on a transparent canvas in the same browser.
             matches = guided.evaluate("""canvas => {
               const strip = document.createElement('canvas');
-              strip.width = 3; strip.height = 1;
+              strip.width = 3; strip.height = 4;
               const ctx = strip.getContext('2d');
+              // Gray complement contours can lie beneath any of the three peach fills.
+              ctx.fillStyle = '#a8b2a52d';
+              for (let row = 1; row < 4; row++) ctx.fillRect(0, row, 3, 4 - row);
               ['#e1ab8150', '#d1956a55', '#c6764859'].forEach((color, i) => {
                 ctx.fillStyle = color;
-                ctx.fillRect(i, 0, 3 - i, 1);
+                ctx.fillRect(i, 0, 3 - i, 4);
               });
-              const swatches = ctx.getImageData(0, 0, 3, 1).data;
+              const swatches = ctx.getImageData(0, 0, 3, 4).data;
               const pixels = canvas.getContext('2d').getImageData(0, 0, canvas.width, canvas.height).data;
               const hits = [0, 0, 0];
               for (let i = 0; i < pixels.length; i += 4) {
                 for (let j = 0; j < 3; j++) {
                   if (hits[j] >= 20) continue;
-                  const rgba = swatches.subarray(4*j, 4*j+4);
-                  if (rgba.every((v, k) => Math.abs(v - pixels[i+k]) <= 3)) hits[j]++;
+                  for (let row = 0; row < 4; row++) {
+                    const offset = 4 * (3 * row + j);
+                    const rgba = swatches.subarray(offset, offset + 4);
+                    if (rgba.every((v, k) => Math.abs(v - pixels[i+k]) <= 3)) { hits[j]++; break; }
+                  }
                 }
                 if (hits.every(n => n >= 20)) break;
               }
               return hits;
             }""")
-            assert min(matches) == 20, (condition.input_value(), matches)
+            assert min(matches) == 20, (active_condition.input_value(), matches)
 
-        condition.select_option("A")
+        choose_condition("A")
         ready()
         check_density_palette()
-        for key, count in [("subtree", 64), ("root-to-tip", 7),
-                           ("thick-root", 14), ("slender-stems", 240), ("core", 0), ("edge", 0)]:
-            condition.select_option(key)
+        shading = sampling.get_by_label("Shading", exact=True)
+        expect(shading).to_be_hidden()
+        for key in ["subtree", "root-to-tip", "thick-root", "slender-stems", "core", "edge"]:
+            choose_condition(key)
             ready()
+            if key in ("core", "edge"):
+                expect(shading).to_be_visible()
+                if key == "core":
+                    expect(shading).to_have_value("regions")
+                    check_density_palette()
+                    band_cards = condition.locator('img[data-preview="core"], img[data-preview="edge"]')
+                    regions = band_cards.evaluate_all("cards => cards.map(card => card.src)")
+                shading.select_option("density")
+                if key == "core":
+                    assert all(a != b for a, b in zip(regions, band_cards.evaluate_all("cards => cards.map(card => card.src)")))
+            else:
+                expect(shading).to_be_hidden()
             check_density_palette()
-            expect(diversity.get_by_label("Tree condition")).to_have_value(key)
-            expect(page.locator("#condition-preview path.in-condition")).to_have_count(count)
+            expect(diversity_condition).to_have_value(key)
+            expect(condition.locator("input:checked + img")).to_have_attribute("data-preview", key)
             choose(sampling, "Density region")
             expect(page.locator("#field-view-caption")).to_contain_text("Density region")
             if key == "subtree":
@@ -846,65 +964,101 @@ def run(url, executable):
                 expect(page.locator("#condition-outcome-current")).to_contain_text("centerline offset")
         page.locator("#condition-rows").get_by_role("button", name="A · Root-to-tip path").click()
         ready()
-        expect(condition).to_have_value("root-to-tip")
-        expect(page.locator("#condition-preview .selected-tip")).to_have_count(2)
-        # Sample the actual composited plot. At both roots the two flanks must be orange
-        # in edge mode, with complementary coloring in centerline mode.
-        choose(sampling, "Selected point")
+        expect(active_condition).to_have_value("root-to-tip")
+        # Sample the rendered fills independently of arrows and particle trails.
+        for button in sampling.locator("[data-overlay]").all():
+            if button.get_attribute("aria-pressed") == "true":
+                button.click()
         auto.uncheck()
         choose(sampling, "Reset")
         choose(sampling, "Final")
-        trajectory.uncheck()
+        expect(sampling.locator("#path-legend")).to_be_hidden()
         if all_paths.get_attribute("aria-pressed") == "true":
             all_paths.click()
         strength(sampling, 0)
         starts, lengths, tangents, normals, widths = segment_geometry(joint)
 
-        def warmth(points, zoom):
+        # Record the background just before the particles cover the narrow branches.
+        guided.evaluate("""canvas => {
+          const ctx = canvas.getContext('2d');
+          const swatch = document.createElement('canvas').getContext('2d');
+          swatch.fillStyle = '#263d337a';
+          const fill = ctx.fill;
+          ctx.fill = function(...args) {
+            if (this.fillStyle === swatch.fillStyle)
+              window.densityPixels = this.getImageData(0, 0, canvas.width, canvas.height).data;
+            return fill.apply(this, args);
+          };
+        }""")
+
+        choose(sampling, "Fit view")
+
+        def sample_pixels(points, zoom):
             return np.array(guided.evaluate("""(canvas, [points, zoom]) => {
               const size = canvas.clientWidth, height = canvas.clientHeight;
               const unit = (Math.min(size, height) - 48) * zoom / 3;
               const ctx = canvas.getContext('2d'), dpr = ctx.getTransform().a;
+              const pixels = window.densityPixels;
               return points.map(([x,y]) => {
-                const [r,g] = ctx.getImageData(Math.floor((size/2+x*unit)*dpr),
-                  Math.floor((height/2-y*unit)*dpr),1,1).data;
-                return r-g;
+                const col = Math.floor((size/2+x*unit)*dpr), row = Math.floor((height/2-y*unit)*dpr);
+                const i = 4 * (row * canvas.width + col);
+                return Array.from(pixels.slice(i, i + 4));
               });
             }""", [points.tolist(), zoom]))
 
-        path_event = page.evaluate("""async () => {
-          const r = await fetch('./data/tree-conditions/path.json');
-          return (await r.json()).events['root-to-tip'];
-        }""")
-        path_ids = [lo // 8 for lo, _ in path_event["ranges"]]
-        tip = path_ids[-1]
-        tip_points = starts[tip] + np.linspace(.3, 1, 11)[:, None] * lengths[tip] * tangents[tip]
-        assert np.median(warmth(tip_points, 1)) > 35 and warmth(tip_points[-1:], 1)[0] > 26
-        for key in ("edge", "core"):
-            condition.select_option(key)
+        def warmth(points, zoom):
+            rgba = sample_pixels(points, zoom)
+            return rgba[:, 0] - rgba[:, 1]
+
+        b_root = len(starts) // 2
+        for key in ("root-to-tip", "core", "edge"):
+            choose_condition(key)
             ready()
-            for spread, zoom in [("0.01", 1), ("0.32", 3)]:
-                choose(sampling, spread)
+            family = "path" if key == "root-to-tip" else "band"
+            event = page.request.get(urljoin(page.url, f"data/tree-conditions/{family}.json")).json()["events"][key]
+            contour = event["contours"]
+            payload = page.request.get(urljoin(page.url, "data/" + contour["file"])).body()
+            raster = np.frombuffer(gzip.decompress(payload), "<f4")
+            # Probe the clean path (including its tip) and transverse slices through both trees.
+            ids = [lo // 8 for lo, _ in event["ranges"]] if family == "path" else [0, b_root]
+            for spread, step in ((.01, "Final"), (.04, "Final"), (.32, "Final"), (.32, "Reset")):
+                choose(sampling, str(spread))
                 ready()
-                sampling.locator("#sampling-zoom").fill(str(zoom))
-                for root_id in (0, len(starts) // 2):
-                    axis = (starts[root_id] + np.linspace(.22,.7,15)[:,None] *
-                            lengths[root_id] * tangents[root_id])
-                    side = 1.55 * widths[root_id] * normals[root_id]
-                    center, left, right = [np.median(warmth(axis + offset, zoom))
-                                           for offset in (0, side, -side)]
-                    if key == "edge":
-                        assert center < 15 and min(left, right) > 35, (root_id, center, left, right)
-                    else:
-                        assert center > 15 and center - max(left, right) > 20, (root_id, center, left, right)
+                choose(sampling, step)
+                sigma = np.hypot(spread, 1 if step == "Reset" else 0)
+                meta = next(frame for frame in contour["frames"] if np.isclose(frame["sigma"], sigma))
+                side = meta["side"]
+                density = raster[meta["offset"]:meta["offset"] + side**2].reshape(side, side)
+                cutoff = min(meta["levels"][0])
+                for seg in ids:
+                    axis = starts[seg] + np.linspace(.12, 1, 29)[:, None] * lengths[seg] * tangents[seg]
+                    for offset in (0, -1.55, 1.55):
+                        points = axis + offset * widths[seg] * normals[seg]
+                        cells = (points / meta["bound"] + 1) * side / 2 - .5
+                        values = map_coordinates(density, cells[:, ::-1].T, order=1)
+                        # Skip pixels close to the antialiased boundary of the outer contour.
+                        decisive = (values > 1.35 * cutoff) | (values < .65 * cutoff)
+                        if np.any(decisive):
+                            warm = warmth(points[decisive], 1) > 15
+                            agreement = (warm == (values[decisive] > cutoff)).mean()
+                            assert agreement >= .85, (key, sigma, seg, offset, agreement)
+                expect(page.locator("#sampling-density-guide")).to_contain_text(f"effective σ = {sigma:.3g}")
+        choose(sampling, "Final")
+        # The top twig protrudes beyond the subtree's 95% contour at this target noise.
+        choose_condition("subtree")
+        ready()
+        choose(sampling, "0.08")
+        ready()
+        sampling.locator("#sampling-zoom").fill("0.97")
+        twig, interior = warmth(np.array([[.555, 1.43], [.52, 1.18]]), .97)
+        assert twig < 15 and interior > 25, (twig, interior)
+        expect(page.locator("#condition-area-label")).to_have_text("Conditional density")
         # At σ=.04 the selected outer contours contain these cross-sections
         # beyond three intrinsic widths. Fixed-width axis strokes miss both flanks.
         choose(sampling, "0.04")
-        b_root = len(starts) // 2
-        for key, segments in (("edge", [0, b_root]), ("thick-root", [0, b_root]),
-                              ("slender-stems", [3, b_root + 3]), ("subtree", [0, 1]),
-                              ("root-to-tip", [0, 1])):
-            condition.select_option(key)
+        for key, segments in (("thick-root", [0, b_root]),
+                              ("slender-stems", [3, b_root + 3]), ("subtree", [0, 1])):
+            choose_condition(key)
             ready()
             for zoom in (1, 1.4):
                 sampling.locator("#sampling-zoom").fill(str(zoom))
@@ -913,25 +1067,58 @@ def run(url, executable):
                     side = 3.15 * widths[segment] * normals[segment]
                     mid, left, right = [np.median(warmth(axis + offset, zoom)) for offset in (0, -side, side)]
                     assert min(left, right) > 25, (key, zoom, segment, left, right)
-                    assert (mid < 15 if key == "edge" else mid > 25), (key, zoom, segment, mid)
+                    assert mid > 25, (key, zoom, segment, mid)
                 assert warmth(np.array([[-.85, .85]]), zoom)[0] < 15
         # At a fixed camera position the edge fill follows the time-varying outer contour.
         boundary_probe = np.array([[-.65, .6]])
-        condition.select_option("edge")
+        choose_condition("edge")
         ready()
         choose(sampling, "Reset")
         assert warmth(boundary_probe, 1)[0] > 30
         choose(sampling, "Final")
         assert warmth(boundary_probe, 1)[0] < 15
-        condition.evaluate("""select => {
-          for (const id of ['core','thick-root','slender-stems']) {
-            select.value = id; select.dispatchEvent(new Event('change'));
-          }
+        # Check the actual fills at fixed positions, before the particle overlay.
+        # The first probe is in a gap at low noise and inside the tree's blurred
+        # outline at larger noise. The flanks of the roots enter the expanding
+        # center band; the geometric center of a fork stays in the center band.
+        shading.select_option("regions")
+        gap = np.array([[.733, .565]])
+        for key in ("edge", "core"):
+            choose_condition(key)
+            ready()
+            expect(page.locator("#condition-area-label")).to_have_text("Edges" if key == "edge" else "Centerlines")
+            expect(page.locator("#band-noise-key")).to_be_visible()
+            opacity = {}
+            for spread, step in ((.01, "Final"), (.01, "Reset"), (.32, "Final"), (.01, "Final")):
+                choose(sampling, str(spread))
+                ready()
+                choose(sampling, step)
+                narrow = spread == .01 and step == "Final"
+                for zoom in (1, 2):
+                    sampling.locator("#sampling-zoom").fill(str(zoom))
+                    for seg in (0, 1, b_root, b_root + 1):
+                        axis = starts[seg] + np.linspace(.3, .7, 17)[:, None] * lengths[seg] * tangents[seg]
+                        flank = 1.5 * widths[seg] * normals[seg]
+                        center, left, right = [np.median(warmth(axis + dx, zoom)) for dx in (0, -flank, flank)]
+                        fork = warmth(starts[[seg]], zoom)[0]
+                        expect_warm_center = key == "core"
+                        assert (center > 25) == expect_warm_center and (fork > 25) == expect_warm_center
+                        expect_warm_flanks = (key == "edge") if narrow else expect_warm_center
+                        assert ((left > 25) == expect_warm_flanks and (right > 25) == expect_warm_flanks), (
+                            key, spread, step, zoom, seg, left, right)
+                    if zoom == 1:
+                        opacity[spread, step] = sample_pixels(gap, zoom)[0, 3]
+                if narrow:
+                    check_density_palette()
+            assert opacity[.01, "Final"] < 10, (key, opacity)
+            assert opacity[.01, "Reset"] > opacity[.32, "Final"] + 15 > 60, (key, opacity)
+        condition.evaluate("""group => {
+          for (const id of ['core','thick-root','slender-stems']) group.querySelector(`input[value="${id}"]`).click();
         }""")
         ready()
         expect(page.locator("#sweep-readout")).to_contain_text("Slender stems")
         expect(page.locator("#condition-explanation")).to_contain_text("below")
-        expect(diversity.get_by_label("Tree condition")).to_have_value("slender-stems")
+        expect(diversity_condition).to_have_value("slender-stems")
 
         # A manifest that still lists a retired weight must not interrupt startup.
         def serve_extra_preset(route):
@@ -950,8 +1137,38 @@ def run(url, executable):
         expect(sampling.locator("canvas")).to_have_count(1)
         bounds = guided.bounding_box()
         assert bounds["width"] > 300 and abs(bounds["width"] - bounds["height"]) < 1
+        for mode in ("Full grid", "Density region"):
+            choose(sampling, mode)
+            expect(detail).to_be_hidden()
+            guided.click(position={"x": bounds["width"] * .7, "y": bounds["height"] * .55})
+            expect(detail).to_be_visible()
+            card, chart = detail.bounding_box(), guided.bounding_box()
+            assert chart["x"] <= card["x"] and card["x"] + card["width"] < chart["x"] + chart["width"] * .7
+            assert chart["y"] <= card["y"] and card["y"] + card["height"] <= chart["y"] + chart["height"]
+            assert chart["width"] == bounds["width"] and chart["height"] == bounds["height"]
+            guided.press("Escape")
+            expect(detail).to_be_hidden()
+        cards = condition.locator(".condition-card")
+        boxes = [card.bounding_box() for card in cards.all()]
+        assert len({box["y"] for box in boxes}) == 2
+        assert all(box["x"] >= 0 and box["x"] + box["width"] <= 390 for box in boxes)
+        choose_condition("core")
+        ready()
+        active_condition.press("ArrowRight")
+        expect(active_condition).to_have_value("edge")
+        expect(diversity_condition).to_have_value("edge")
+        ready()
         assert diversity.locator(".branch-table").evaluate("el => el.scrollWidth <= el.clientWidth")
         assert page.locator("#hero-plot").is_visible()
+        page.goto(urljoin(url, "?condition=all&trajectories=all#guided-title"), wait_until="networkidle")
+        expect(active_condition).to_have_value("all")
+        expect(all_paths).to_have_attribute("aria-pressed", "true")
+        expect(sampling.locator("#cohort-key")).to_be_visible()
+        expect(sampling.locator("#cohort-key span")).to_have_count(4)
+        all_paths.click()
+        assert "trajectories=off" in page.url and "condition=all" in page.url
+        page.reload(wait_until="networkidle")
+        expect(all_paths).to_have_attribute("aria-pressed", "false")
         assert not errors, errors
         browser.close()
     print("Chromium passed desktop/mobile, controls, synchronization, SVG/Canvas rendering and Python–JS parity")

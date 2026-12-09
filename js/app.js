@@ -1,10 +1,10 @@
-import {conditionPaint, withSegmentFootprints} from './condition-geometry.js?v=23';
-import {conditionControls, conditionMeasure} from './conditions.js?v=23';
+import {conditionDensityPainter, withSegmentFootprints} from './condition-geometry.js?v=29';
+import {conditionControls, conditionMeasure} from './conditions.js?v=32';
 import {unpackSweep} from './sweep.js?v=23';
 import {makeScoreQuery, unpackConditionModel} from './math.js?v=23';
-import {makeDiversity} from './diversity.js?v=23';
+import {makeDiversity} from './diversity.js?v=27';
 import {arrow, autoSamplingView, chart, cleanContours, clip, connectScoreTips, colorbar, densityOutlineTest, densityFieldMask, drawFieldGrid, drawTrees,
-  fieldColors, fieldGrid, grid, heatmap, marker, number, samplingDensityAt, scoreHead, surface} from './plots.js?v=23';
+  fieldColors, fieldGrid, grid, heatmap, marker, number, samplingDensityAt, scoreHead, surface} from './plots.js?v=29';
 
 const $ = id => document.getElementById(id);
 const all = selector => [...document.querySelectorAll(selector)];
@@ -49,24 +49,24 @@ function binary(name, length) {
 const state = {
   target: 'A', condition: 'A', w: 8, targetSigma: 0.01, step: 68, playing: false,
   overlays: new Set(['cfg']),
-  fieldView: 'full',
+  fieldView: 'density', scoreDetailOpen: false,
   sample: {id: null, point: null}, fpPoint: [0, 0], residual: 'normalized',
-  trails: true, allTrajectories: false, autoZoom: false, magnification: 1, region: null,
+  allTrajectories: true, autoZoom: false, magnification: 1, region: null,
 };
 
 const sampleCanvas = $('guided');
-const cohortColors = {Trunk: '#ac5039', Left: '#267b9a', Right: '#638241', Other: '#817c8c', Root: '#ac5039', 'Path interior': '#267b9a', Tip: '#638241'};
+const cohortColors = {'A left': '#2866a5', 'A right': '#ae4585', 'B left': '#128574', 'B right': '#ad8016'};
 const activeStyle = {color: '#193f53', dash: []};
 const pathStyles = {
   0: {color: '#79534a', dash: [3, 3]}, 0.5: {color: '#aa741d', dash: []},
-  1: {color: '#287052', dash: [5, 4]}, 2: {color: '#107d88', dash: []},
+  1: {color: fieldColors.conditional, dash: [5, 4]}, 2: {color: '#107d88', dash: []},
   4: {color: '#8156a1', dash: []}, 8: {color: '#245995', dash: []}, 16: {color: '#923b66', dash: []},
 };
 const scoreFields = Object.keys(fieldColors);
 const maskLagFrames = 3;
 const msPerSavedFrame = 80;
 const msPerGuidanceUnit = 880;
-const fullGridUnitsPerScore = 0.004;
+const plotUnitsPerScore = 0.004;
 const scoreLabels = {unconditional: 'Unconditional', conditional: 'Conditional', cfg: 'CFG'};
 const fpPlots = [];
 const plotsBySection = {
@@ -84,6 +84,7 @@ let resizeRequest, playbackRequest, fullSamplingView, samplePlot;
 let regionDrag, sweepRequest;
 const sweepCache = new Map();
 const branchData = new Map();
+let referenceCohorts;
 const spatialModels = new Map();
 
 async function loadConditionModel(event) {
@@ -175,13 +176,22 @@ function updateControls() {
   $('sampling-frame').setAttribute('aria-valuetext', `Time ${time}, sampling step ${saved} of ${manifest.solver.steps}`);
   $('sampling-noise').value = `t = ${time} · step ${saved}/${manifest.solver.steps}`;
   const event = conditions.events[state.condition];
+  const band = event.family === 'band';
+  const bandRegions = band && $('band-shading').value === 'regions';
+  $('band-shading-control').hidden = !band;
   $('clean-geometry-key').hidden = !event.family;
-  const area = event.family === 'band'
-    ? (event.positive ? 'Center band' : 'Outside the center band') : 'Selected branch area';
-  $('condition-area-label').textContent = area;
-  $('sampling-density-guide').textContent = event.family === 'band'
-    ? (event.positive ? 'Orange fills the central band inside the displayed contours of both trees.'
-      : 'Orange fills the displayed area of both trees from the central band out to the outer contour.')
+  $('band-noise-key').hidden = !bandRegions;
+  const noisyCondition = event.family === 'subtree' || event.family === 'path' || band;
+  $('condition-area-label').textContent = bandRegions ? (event.positive ? 'Centerlines' : 'Edges')
+    : noisyCondition ? 'Conditional density' : 'Selected branch area';
+  $('condition-other-label').textContent = bandRegions ? (event.positive ? 'Excluded edges' : 'Excluded centerlines')
+    : 'Complement density';
+  const effectiveSigma = number(Math.hypot(sigma, state.targetSigma));
+  $('sampling-density-guide').textContent = bandRegions
+    ? `At effective σ = ${effectiveSigma}, the shaded contours follow the current densities. Each center band spans the middle half of its branch’s noisy cross-section. The dashed line encloses 95% of the selected density.`
+    : noisyCondition
+    ? `Orange contours enclose 95%, 80% and 50% of the conditional density at the current effective σ = ${effectiveSigma}. `
+      + (band ? 'Noise lets the centerline and edge densities overlap.' : 'The condition card shows the density at the endpoint.')
     : event.family ? 'Orange fills the selected branches across their full width. The shading includes the current conditional density and each selected segment’s clean 95% contour. The three contour levels enclose 95%, 80% and 50% of the current conditional density.'
     : i === 0
     ? 'All strengths share these Gaussian starting points. Orange outlines show the noisy density of the selected condition.'
@@ -216,11 +226,17 @@ function selectWeight(w) {
   refreshComparison();
 }
 
+function updatePlayButton(id, axis, active) {
+  const button = $(id);
+  const icon = active ? 'Ⅱ' : '▶';
+  button.innerHTML = `<span aria-hidden="true">${icon}</span> ${active ? 'Pause' : 'Play'} ${axis}`;
+  button.setAttribute('aria-pressed', String(active));
+}
+
 function stopSweep() {
   cancelAnimationFrame(sweepRequest);
   sweepRequest = null;
-  $('play-weight').textContent = '▶ Play w';
-  $('play-weight').setAttribute('aria-pressed', 'false');
+  updatePlayButton('play-weight', 'w', false);
 }
 
 function toggleSweep() {
@@ -239,8 +255,7 @@ function toggleSweep() {
   const maximum = selection.weights.at(-1);
   const from = state.w >= maximum ? 0 : state.w;
   const start = performance.now();
-  $('play-weight').textContent = 'Ⅱ Pause w';
-  $('play-weight').setAttribute('aria-pressed', 'true');
+  updatePlayButton('play-weight', 'w', true);
   function tick(now) {
     const w = Math.min(maximum, from + Math.max(0, now - start) / msPerGuidanceUnit);
     state.w = Math.round(w * 1000) / 1000;
@@ -310,6 +325,49 @@ function sweepPaths(profile, target) {
   return sweepCache.get(file);
 }
 
+function branchStats(file) {
+  if (!branchData.has(file)) {
+    branchData.set(file, request(file).then(response => response.json()).catch(error => {
+      branchData.delete(file);
+      throw error;
+    }));
+  }
+  return branchData.get(file);
+}
+
+async function wholeTreeCohorts() {
+  if (referenceCohorts) return referenceCohorts;
+  const profile = conditions.events.all.profiles[0.01];
+  const [stats, referencePath] = await Promise.all([branchStats(profile.diversity), sweepPaths(profile, 'all')]);
+  const {branches, referenceGroups} = stats.classes.all;
+  const labels = referenceGroups.map(group => {
+    const {label, cohort} = branches[group];
+    return label[0] + ' ' + cohort.toLowerCase();
+  });
+  const cohorts = Object.fromEntries(Object.keys(cohortColors).map(label => [label, []]));
+  const starts = referencePath(0).subarray(0, 2 * manifest.particles);
+  for (const tree of ['A', 'B']) {
+    const ids = d3.range(labels.length).filter(id => labels[id][0] === tree);
+    const trunk = tree + ' trunk';
+    // Extend each first-fork color into its own tree's trunk using shared Gaussian starts.
+    const neighbors = d3.quadtree(ids.filter(id => labels[id] !== trunk),
+      id => starts[2 * id], id => starts[2 * id + 1]);
+    for (const id of ids) {
+      const source = labels[id] === trunk ? neighbors.find(starts[2 * id], starts[2 * id + 1]) : id;
+      cohorts[labels[source]].push(id);
+    }
+  }
+  referenceCohorts = cohorts;
+  return cohorts;
+}
+
+// Fallback for datasets that predate the compact endpoint contour file.
+async function endpointDensity(event, spread) {
+  const meta = event.contours?.frames.find(frame => frame.sigma === spread) ?? targetProfiles[spread].contours;
+  const values = await binary(event.contours?.file ?? meta.file, event.contours?.length ?? 2 * meta.side ** 2);
+  return {meta, contours: cleanContours(values, meta)};
+}
+
 async function conditionDensityFrames(event, spread) {
   if (event.contours) {
     const {file, length, frames} = event.contours;
@@ -338,6 +396,7 @@ async function loadSampling() {
   const target = state.condition, spread = state.targetSigma;
   const event = conditions.events[target], profile = conditionProfile();
   pressed('[data-target-sigma]', spread, 'targetSigma');
+  conditionUI.setNoise(spread, $('band-shading').value === 'regions');
   scoreCache.clear();
   samplingContourCache.clear();
   clearRegionDrag();
@@ -353,14 +412,14 @@ async function loadSampling() {
   updateControls();
   status('sampling', `Loading trajectories · target σ = ${spread} · ${event.title}…`, true);
   try {
-    const [samplePath, densityFrames, stats] = await Promise.all([
+    const [samplePath, densityFrames, stats, cohorts] = await Promise.all([
       sweepPaths(profile, target),
       conditionDensityFrames(event, spread),
-      branchData.get(profile.diversity) ?? request(profile.diversity).then(response => response.json()),
+      branchStats(profile.diversity),
+      wholeTreeCohorts(),
       loadConditionModel(event),
     ]);
     if (ticket !== samplingTicket) return;
-    branchData.set(profile.diversity, stats);
     const fixedPath = target === 'all' ? samplePath(0) : null;
     const byWeight = new Map(manifest.presets.map(w => [w, fixedPath ?? samplePath(w)]));
     const scratch = new Float32Array(manifest.displayFrames.length * manifest.particles * 2);
@@ -368,21 +427,11 @@ async function loadSampling() {
     if (target === 'all' && !summary.profiles[0]) {
       summary.profiles = Object.fromEntries(profile.weights.map(w => [w, summary.profiles[1]]));
     }
-    const cohorts = Object.fromEntries(Object.keys(cohortColors).map(label => [label, []]));
-    summary.referenceGroups.forEach((group, id) => {
-      const label = summary.branches[group].cohort ?? summary.branches[group].label.split(' ')[0];
-      cohorts[label].push(id);
-    });
-    const legend = $('cohort-key');
-    legend.replaceChildren('Branch at w = 1 ');
-    for (const [name, ids] of Object.entries(cohorts)) {
-      if (!ids.length) continue;
-      const swatch = document.createElement('span');
-      swatch.style.setProperty('--dot', cohortColors[name]);
-      swatch.textContent = name === 'Other' ? 'Outside' : name;
-      legend.append(swatch);
-    }
-    selection = {samplePath, scratch, framePoints: new Float32Array(2 * manifest.particles), byWeight, weights: profile.weights, densityFrames, spread, stats, cohorts, paint: conditionPaint(event, conditions.geometry), layer: 'A'};
+    selection = {
+      samplePath, scratch, framePoints: new Float32Array(2 * manifest.particles), byWeight,
+      weights: profile.weights, densityFrames, spread, stats, cohorts,
+      paintDensity: conditionDensityPainter(event, conditions.geometry), layer: 'A',
+    };
     if (state.sample.id === null && state.sample.point === null) {
       const {bound} = fullSamplingView;
       const reference = byWeight.get(1);
@@ -408,8 +457,7 @@ function traceParticle({id, from, to}) {
   const weights = selection.weights;
   selectWeight(weights[closest(weights, state.w)]);
   state.sample = {id, point: null, transition: {condition: state.condition, w: state.w, spread: state.targetSigma, from, to}};
-  state.trails = $('trails').checked = true;
-  setFieldView('probe');
+  state.scoreDetailOpen = true;
   fitSamplingView(pathView([...selection.byWeight.values(), selection.trajectory], id));
   setStep(manifest.displayFrames.at(-1));
   sampleCanvas.focus({preventScroll: true});
@@ -435,8 +483,7 @@ function particleRow(values, frame, scratch) {
 }
 
 function gridScores(frame, sigma, plot, density, lateDetail, scorePerCell, lattice) {
-  const pixels = plot.right - plot.left;
-  const key = [frame, state.fieldView, pixels, plot.center, plot.bound].join(':');
+  const key = [frame, state.fieldView, plot.width, plot.height, plot.center, plot.bound].join(':');
   if (!scoreCache.has(key)) {
     const arrows = plot.fieldPoints.map(point => ({point, fields: query(point, sigma, state.condition, state.w)}));
     if (density) {
@@ -480,12 +527,10 @@ function tracePath(plot, values, frame, particle) {
   ctx.stroke();
 }
 
-function pathView(trajectories, particle = null) {
+function pathView(trajectories, particle) {
   let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity;
-  const start = particle === null ? 0 : 2 * particle;
-  const stride = particle === null ? 2 : 2 * manifest.particles;
   for (const values of trajectories) {
-    for (let i = start; i < values.length; i += stride) {
+    for (let i = 2 * particle; i < values.length; i += 2 * manifest.particles) {
       minX = Math.min(minX, values[i]);
       maxX = Math.max(maxX, values[i]);
       minY = Math.min(minY, values[i + 1]);
@@ -528,9 +573,11 @@ function drawSelectedPaths(plot, frame, id) {
 
 function updatePathLegend(frame, fields, sigma) {
   const {id, transition} = state.sample;
-  const selected = id !== null && state.trails;
-  $('path-legend').hidden = !selected;
-  const hasEndpoints = transition?.spread === selection.spread && transition?.condition === state.condition && transition.w === state.w;
+  $('path-legend').hidden = !transition;
+  const readout = $('path-probability');
+  readout.hidden = !transition || !state.scoreDetailOpen || state.w === 1;
+  if (!transition) return;
+  const hasEndpoints = transition.spread === selection.spread && transition.condition === state.condition && transition.w === state.w;
   for (const entry of $('path-legend').children) {
     const current = entry.id === 'active-path-entry';
     entry.hidden = current && Object.hasOwn(pathStyles, state.w);
@@ -539,20 +586,10 @@ function updatePathLegend(frame, fields, sigma) {
     entry.textContent = branch ? `w = ${w} ends in ${branch}` : `w = ${w}`;
     entry.setAttribute('aria-current', String(!entry.hidden && w === state.w));
   }
-  const readout = $('path-probability');
-  readout.hidden = !selected || state.fieldView !== 'probe' || state.w === 1;
   if (readout.hidden) return;
   const reference = query(positions(selection.byWeight.get(1), frame, id), sigma, state.condition, 1);
   const percent = value => (100 * value).toFixed(1) + '%';
   readout.textContent = `Condition probability P(${conditions.events[state.condition].title} | xₜ) at this step · ${percent(reference.posterior)} at w = 1 · ${percent(fields.posterior)} at w = ${state.w}`;
-}
-
-function probeScoreScale(fields, pixels) {
-  // Keep one linear scale for every w at this point and noise level.
-  const maxWeight = manifest.presets.at(-1);
-  const strongest = fields.conditional.map((v, axis) => v + (maxWeight - 1) * fields.guidance[axis]);
-  const longest = Math.max(Math.hypot(...fields.unconditional), Math.hypot(...strongest));
-  return longest > 0 ? Math.min(24, 0.22 * pixels / longest) : 24;
 }
 
 function gridScoreNames(plot, point, fields, names, limit, clearSegment, scale, compact) {
@@ -675,14 +712,12 @@ function renderSampling() {
   $('auto-zoom-scale').textContent = state.autoZoom && !state.region ? `${number(fullSamplingView.bound / baseView.bound)}×` : '';
   const view = {center: baseView.center, bound: baseView.bound / state.magnification};
   const fieldsToDraw = scoreFields.filter(field => state.overlays.has(field));
-  const showDetail = state.fieldView === 'density' && fieldsToDraw.length === scoreFields.length;
-  $('score-detail').hidden = !showDetail;
-  const plot = surface(sampleCanvas, view.bound, {square: true, center: view.center});
+  const plot = surface(sampleCanvas, view.bound, {center: view.center});
   const {ctx, x, y} = plot;
-  const pixels = plot.right - plot.left;
+  const pixels = plot.bottom - plot.top;
+  const xBound = (plot.right - plot.left) / (2 * plot.unit);
   const useDensity = state.fieldView === 'density';
-  const probeOnly = state.fieldView === 'probe';
-  const lattice = probeOnly ? null : fieldGrid(view, pixels, fullSamplingView.bound, useDensity ? effectiveSigma : null);
+  const lattice = fieldGrid({...view, xBound}, pixels, fullSamplingView.bound, useDensity ? effectiveSigma : null);
   const zoom = fullSamplingView.bound / view.bound;
   // Use sampling variance t here so target smoothing does not shift the onset of refinement.
   const lateDetail = useDensity ? Math.max(0, 1 - sigma ** 2 / 0.00124)
@@ -692,25 +727,26 @@ function renderSampling() {
   const maskFrame = Math.max(0, frame - maskLagFrames);
   const inRegion = useDensity ? densityFieldMask(samplingDensity(maskFrame), selection.layer) : null;
   // A shared field scale makes score lengths comparable at every grid point and across weights.
+  const absoluteScoreScale = plotUnitsPerScore * plot.unit;
   const fieldScale = useDensity ? Math.min(3, Math.max(0.22, 0.12 * effectiveSigma * plot.unit))
-    : fullGridUnitsPerScore * plot.unit;
+    : absoluteScoreScale;
   const rawLimit = useDensity ? 2.4 * lattice.referenceSpacing * plot.unit : Infinity;
   const filterSpacing = useDensity ? lattice.filterSpacing : 0;
   const scorePerCell = filterSpacing * plot.unit / fieldScale;
   const limit = lateDetail > 0 ? rawLimit + lateDetail * (Math.min(rawLimit, 4 * scorePerCell) - rawLimit) : rawLimit;
   const particles = particleRow(trajectory, frame, selection.framePoints);
-  const points = lattice ? lattice.xs.flatMap(x => lattice.ys.map(y => [x, y])) : [];
+  const points = lattice.xs.flatMap(x => lattice.ys.map(y => [x, y]));
   plot.fieldPoints = inRegion ? points.filter(p => inRegion(p) && (!inCurrentBand || inCurrentBand(p))) : points;
   samplePlot = plot;
   $('score-tip-key').hidden = fieldsToDraw.length !== scoreFields.length;
   $('score-tip-key').textContent = state.w > 1 ? 'Extrapolation' : state.w > 0 && state.w < 1 ? 'Interpolation' : 'Score tips';
-  const scoreGrid = fieldsToDraw.length && !probeOnly ? gridScores(frame, effectiveSigma, plot, useDensity ? density : null, lateDetail, scorePerCell, lattice) : null;
+  const scoreGrid = fieldsToDraw.length ? gridScores(frame, effectiveSigma, plot, useDensity ? density : null, lateDetail, scorePerCell, lattice) : null;
   if (state.fieldView === 'full') drawFieldGrid(plot, lattice);
   else grid(plot);
-  if (selection.paint) selection.paint(plot, density);
-  else drawTrees(plot, density.contours, density.meta, selection.layer);
-  const probeInRegion = !inRegion || inRegion(location);
-  const highlight = probeInRegion && location.every((value, i) => Math.abs(value - view.center[i]) <= view.bound);
+  selection.paintDensity(plot, density, $('band-shading').value === 'regions');
+  const pinned = id === null;
+  const probeInRegion = pinned || !inRegion || inRegion(location);
+  const highlight = probeInRegion && Math.abs(location[0] - view.center[0]) <= xBound && Math.abs(location[1] - view.center[1]) <= view.bound;
   let selectedFields;
 
   clip(plot);
@@ -767,20 +803,42 @@ function renderSampling() {
   }
   if (useDensity) ctx.restore();
   ctx.globalAlpha = 1;
-  if (id !== null && state.trails && frame > 0) drawSelectedPaths(plot, frame, id);
+  if (state.sample.transition && frame > 0) drawSelectedPaths(plot, frame, id);
   marker(plot, location);
   const fields = selectedFields ?? query(location, effectiveSigma, state.condition, state.w);
-  if (showDetail) drawScoreDetail(fields, location);
-  const scale = probeOnly ? probeScoreScale(fields, pixels) : fieldScale;
-  const probeScores = probeInRegion ? gridScoreNames(plot, location, fields, fieldsToDraw, limit, scoreGrid?.clearSegment, scale, false) : [];
-  if (highlight) drawSamplingScores(plot, location, fields, probeScores, {highlight: true, scale, clearSegment: scoreGrid?.clearSegment});
+  const detail = $('score-detail');
+  detail.hidden = !state.scoreDetailOpen;
+  if (state.scoreDetailOpen) {
+    // Leave room around the inspected point, including on narrow screens.
+    const across = x(location[0]) / plot.width;
+    if (across > 0.6 || across < 0.4) detail.classList.toggle('at-left', across > 0.6);
+    drawScoreDetail(fields, location);
+  }
+  const probeScores = pinned ? scoreFields : probeInRegion
+    ? gridScoreNames(plot, location, fields, fieldsToDraw, limit, scoreGrid?.clearSegment, fieldScale, false) : [];
+  const probeScale = pinned ? absoluteScoreScale : fieldScale;
+  if (highlight) {
+    drawSamplingScores(plot, location, fields, probeScores, {
+      highlight: true, scale: probeScale, clearSegment: pinned ? null : scoreGrid?.clearSegment,
+    });
+    if (pinned) {
+      // Nested tips identify coincident scores at w = 0 or 1 and at zero-length vectors.
+      ['unconditional', 'conditional', 'cfg'].forEach((name, i) => {
+        const [vx, vy] = fields[name];
+        ctx.beginPath();
+        ctx.arc(x(location[0]) + probeScale * vx, y(location[1]) - probeScale * vy, 3.8 - i * 1.25, 0, 2 * Math.PI);
+        ctx.fillStyle = fieldColors[name];
+        ctx.fill();
+      });
+    }
+  }
   ctx.restore();
-  $('field-view-caption').textContent = probeOnly ? `Selected point · ${number(scale)} px per score unit`
-    : useDensity ? `Density region · mask at step ${number(valueAt(manifest.displayFrames, maskFrame))} · ${lattice.xs.length} × ${lattice.ys.length} grid · ${number(fieldScale)} px/unit · raw cutoff ≤ ${number(limit)} units` : `Full grid · ${fullGridUnitsPerScore} plot units per score unit`;
+  $('field-view-caption').textContent = useDensity ? `Density region · mask at step ${number(valueAt(manifest.displayFrames, maskFrame))} · ${lattice.xs.length} × ${lattice.ys.length} grid · ${number(fieldScale)} px/unit · raw cutoff ≤ ${number(limit)} units` : `Full grid · ${plotUnitsPerScore} plot units per score unit`;
   updatePathLegend(frame, fields, effectiveSigma);
-  $('particle-heading').textContent = id === null ? 'Free probe' : `Particle ${id + 1}`;
+  $('particle-heading').textContent = id === null ? 'Pinned point' : `Particle ${id + 1}`;
   $('particle-description').textContent = `· (x, y) = (${number(location[0])}, ${number(location[1])}) · w = ${state.w}`;
-  $('probe-values').innerHTML = fieldsToDraw.map(name => {
+  if (pinned) $('particle-description').textContent += ` · Point scale ${plotUnitsPerScore} plot units per score unit`;
+  $('probe-values').innerHTML = (pinned ? scoreFields : fieldsToDraw).map(name => {
     const norm = Math.hypot(...fields[name]);
     const hidden = probeScores.includes(name) ? '' : '<small>hidden</small>';
     return `<li style="--probe-color:${fieldColors[name]}">${scoreLabels[name]} <strong>${number(norm)}</strong>${hidden}</li>`;
@@ -792,10 +850,39 @@ function setFieldView(view) {
   pressed('[data-field-view]', view, 'fieldView');
   const guides = {
     full: 'Full grid keeps each arrow tip at the same plot coordinates as you zoom. The grid expands with the view and adds midpoints at 1.5×, 3×, 6× and 12× zoom.',
-    density: `Grid points use the selected condition’s 95% density region from up to ${maskLagFrames} saved frames earlier. The spacing changes gradually from 1× to 2×. At higher zoom, new arrows fade in between existing ones. Each flow uses the same length and contour checks whether shown alone or together. Late close-ups favor dense branch interiors, space out parallel arrows and avoid inner contours. Click a point to compare its scores in detail.`,
-    probe: 'Arrows share the displayed scale. It stays fixed across strengths at the same location and time.',
+    density: `Grid points use the selected condition’s 95% density region from up to ${maskLagFrames} saved frames earlier. The spacing changes gradually from 1× to 2×. At higher zoom, new arrows fade in between existing ones. Each flow uses the same length and contour checks whether shown alone or together. Late close-ups favor dense branch interiors, space out parallel arrows and avoid inner contours.`,
   };
   $('field-view-guide').textContent = guides[view];
+}
+
+// A shared tilted Gaussian keeps the backdrop, lattice and directions identical
+// in both schematics. Only the density mask changes which origins are shown.
+function drawCoveragePreviews() {
+  const cx = 54, cy = 26, rx = 35, ry = 15, angle = -18 * Math.PI / 180;
+  const cos = Math.cos(angle), sin = Math.sin(angle);
+  for (const button of all('[data-field-view]')) {
+    const svg = d3.select(button).select('svg');
+    const cloud = svg.append('g').attr('transform', `translate(${cx} ${cy}) rotate(-18)`);
+    for (const radius of [1, 0.64]) {
+      cloud.append('ellipse').attr('rx', radius * rx).attr('ry', radius * ry);
+    }
+    const arrows = d3.path();
+    for (const y of [8, 20, 32, 44]) {
+      for (const x of [6, 18, 30, 42, 54, 66, 78, 90, 102]) {
+        const u = ((x - cx) * cos + (y - cy) * sin) / rx;
+        const v = (-(x - cx) * sin + (y - cy) * cos) / ry;
+        if (button.dataset.fieldView === 'density' && u * u + v * v > 1) continue;
+        const dx = -u / rx * cos + v / ry * sin, dy = -u / rx * sin - v / ry * cos;
+        const length = Math.hypot(dx, dy), ax = dx / length, ay = dy / length;
+        const ex = x + 6 * ax, ey = y + 6 * ay;
+        arrows.moveTo(x, y); arrows.lineTo(ex, ey);
+        arrows.moveTo(ex - 2.4 * ax - 1.5 * ay, ey - 2.4 * ay + 1.5 * ax);
+        arrows.lineTo(ex, ey);
+        arrows.lineTo(ex - 2.4 * ax + 1.5 * ay, ey - 2.4 * ay - 1.5 * ax);
+      }
+    }
+    svg.append('path').attr('d', arrows.toString());
+  }
 }
 
 function renderComparison(force = false) {
@@ -885,8 +972,7 @@ function setPlaying(active) {
   if (active) stopSweep();
   state.playing = active;
   cancelAnimationFrame(playbackRequest);
-  $('play').innerHTML = active ? '<span aria-hidden="true">Ⅱ</span> Pause' : '<span aria-hidden="true">▶</span> Play';
-  $('play').setAttribute('aria-label', active ? 'Pause sampling animation' : 'Play sampling animation');
+  updatePlayButton('play', 'time', active);
   if (!active) return;
   if (state.step === manifest.noise.length - 1) setStep(0);
   const frames = manifest.displayFrames;
@@ -931,27 +1017,10 @@ function canvasPointer(canvas, event) {
   return [event.clientX - rect.left, event.clientY - rect.top];
 }
 
-function pickSample(plot, [x, y]) {
-  const frame = samplingFrame();
-  let minimum = 8, id = null;
-  for (let i = 0; i < manifest.particles; i++) {
-    const location = positions(selection.trajectory, frame, i);
-    const distance = Math.hypot(plot.x(location[0]) - x, plot.y(location[1]) - y);
-    if (distance < minimum) {
-      minimum = distance;
-      id = i;
-    }
-  }
-  const point = plot.point(x, y);
-  let anchor;
-  for (const sample of plot.fieldPoints) {
-    const distance = Math.hypot(plot.x(sample[0]) - x, plot.y(sample[1]) - y);
-    if (distance <= 5 && distance <= minimum) {
-      minimum = distance;
-      anchor = sample;
-    }
-  }
-  state.sample = anchor ? {id: null, point: anchor} : {id, point};
+function pinScores(point) {
+  state.sample = {id: null, point};
+  state.scoreDetailOpen = true;
+  renderSampling();
 }
 
 function connectSamplingPointer(canvas) {
@@ -1004,8 +1073,7 @@ function connectSamplingPointer(canvas) {
     if (regionDrag?.pointerId !== event.pointerId) return;
     pan(event);
     if (!regionDrag.moved) {
-      pickSample(regionDrag.plot, canvasPointer(canvas, event));
-      renderSampling();
+      pinScores(regionDrag.plot.point(...canvasPointer(canvas, event)));
     }
     clearRegionDrag();
   });
@@ -1020,6 +1088,10 @@ function setAllTrajectories(value) {
   state.allTrajectories = value;
   $('all-trajectories').setAttribute('aria-pressed', String(value));
   $('all-trajectories-note').hidden = $('cohort-key').hidden = !value;
+  const url = new URL(location.href);
+  if (!value) url.searchParams.set('trajectories', 'off');
+  else if (url.searchParams.get('trajectories') === 'off') url.searchParams.delete('trajectories');
+  if (url.href !== location.href) history.replaceState(null, '', url);
 }
 
 function connect() {
@@ -1040,7 +1112,17 @@ function connect() {
     slider.nextElementSibling.lastElementChild.textContent = max;
     slider.addEventListener('input', () => selectWeight(slider.valueAsNumber));
   }
+  $('band-shading').addEventListener('change', () => {
+    conditionUI.setNoise(state.targetSigma, $('band-shading').value === 'regions');
+    updateControls();
+    renderSampling();
+  });
   $('play-weight').addEventListener('click', toggleSweep);
+  for (const button of all('[data-weight-bound]')) {
+    const bound = Number($('sampling-strength')[button.dataset.weightBound]);
+    button.textContent = `w = ${bound}`;
+    button.addEventListener('click', () => selectWeight(bound));
+  }
   for (const name of Object.keys(plotsBySection)) {
     const slider = $(name + '-frame');
     const frames = name === 'sampling' ? manifest.displayFrames : manifest.comparisonFrames;
@@ -1073,6 +1155,8 @@ function connect() {
     $('target-noise').append(button);
   }
   $('target-noise-control').hidden = Object.keys(targetProfiles).length === 0;
+  drawCoveragePreviews();
+  setFieldView(state.fieldView);
   for (const button of all('[data-field-view]')) button.addEventListener('click', () => {
     setFieldView(button.dataset.fieldView);
     renderSampling();
@@ -1083,11 +1167,11 @@ function connect() {
     const point = event.ranges ? conditions.geometry[event.ranges[0][0] / 8].segment[4]
       : event.family === 'band' ? conditions.geometry[0].segment[4]
       : [0.15, -0.30];
-    if (samplePlot && point.some((value, i) => Math.abs(value - samplePlot.center[i]) > samplePlot.bound)) {
+    if (samplePlot && (samplePlot.x(point[0]) < samplePlot.left || samplePlot.x(point[0]) > samplePlot.right
+      || samplePlot.y(point[1]) < samplePlot.top || samplePlot.y(point[1]) > samplePlot.bottom)) {
       fitSamplingView();
     }
-    state.sample = {id: null, point};
-    renderSampling();
+    pinScores(point);
   });
   for (const button of all('[data-overlay]')) button.addEventListener('click', () => {
     const key = button.dataset.overlay;
@@ -1104,13 +1188,18 @@ function connect() {
     setStep(0);
   });
   $('fit-sampling-view').addEventListener('click', () => {
-    const view = state.allTrajectories && selection?.trajectory ? pathView([selection.trajectory]) : null;
-    fitSamplingView(view);
+    state.autoZoom = $('zoom').checked = false;
+    fitSamplingView();
     renderSampling();
   });
   $('final').addEventListener('click', () => { stopSweep(); setPlaying(false); setStep(manifest.noise.length - 1); });
-  $('trails').addEventListener('change', event => { state.trails = event.target.checked; renderSampling(); });
-  $('all-trajectories-note').textContent = `Showing all ${manifest.particles.toLocaleString()} paths at the selected strength up to the displayed step. Fit view includes their full extent.`;
+  for (const [name, color] of Object.entries(cohortColors)) {
+    const swatch = document.createElement('span');
+    swatch.style.setProperty('--dot', color);
+    swatch.textContent = name;
+    $('cohort-key').append(swatch);
+  }
+  $('all-trajectories-note').textContent = `The ${manifest.particles.toLocaleString()} paths keep their A + B subtree colors across conditions and guidance strengths. Particles ending on a shared trunk in the reference run take the color of the nearest Gaussian start among particles reaching a branch on the same tree.`;
   $('all-trajectories').addEventListener('click', () => {
     setAllTrajectories(!state.allTrajectories);
     renderSampling();
@@ -1133,12 +1222,27 @@ function connect() {
     renderComparison(true);
   });
   connectSamplingPointer(sampleCanvas);
+  function closeScoreDetail() {
+    state.scoreDetailOpen = false;
+    renderSampling();
+    sampleCanvas.focus({preventScroll: true});
+  }
+  $('close-score-detail').addEventListener('click', closeScoreDetail);
+  sampleCanvas.parentElement.addEventListener('keydown', event => {
+    if (event.key === 'Escape' && state.scoreDetailOpen) {
+      event.preventDefault();
+      closeScoreDetail();
+    }
+  });
   sampleCanvas.addEventListener('keydown', event => {
-    if (!['ArrowLeft', 'ArrowRight'].includes(event.key) || !selection?.trajectory) return;
+    if (!selection?.trajectory || !['ArrowLeft', 'ArrowRight', 'Enter', ' '].includes(event.key)) return;
     event.preventDefault();
-    const count = manifest.particles;
-    const direction = event.key === 'ArrowRight' ? 1 : -1;
-    state.sample = {id: ((state.sample.id ?? 0) + direction + count) % count, point: null};
+    if (event.key.startsWith('Arrow')) {
+      const count = manifest.particles;
+      const direction = event.key === 'ArrowRight' ? 1 : -1;
+      state.sample = {id: ((state.sample.id ?? 0) + direction + count) % count, point: null};
+    }
+    state.scoreDetailOpen = true;
     renderSampling();
   });
   [$('magnitude'), $('residual')].forEach((canvas, i) => {
@@ -1169,6 +1273,7 @@ function connect() {
     });
   });
   resize.observe(document.querySelector('.hero-plot'));
+  resize.observe(sampleCanvas);
   const visibility = new IntersectionObserver(entries => {
     if (!entries.some(entry => entry.isIntersecting)) return;
     visibility.disconnect();
@@ -1216,16 +1321,20 @@ async function start() {
     targetProfiles = profiles;
     catalog.geometry = withSegmentFootprints(catalog.geometry, d.components);
     conditions = catalog;
-    const [cleanDensity, metrics, families] = await Promise.all([
+    const [cleanDensity, metrics, families, previews] = await Promise.all([
       binary(m.contours.file, 2 * m.contours.side ** 2),
       request(catalog.comparison).then(response => response.json()),
       Promise.all((catalog.families ?? []).map(file => request(file).then(r => r.json()))),
+      request('conditions/target-previews.json.gz?v=2')
+        .then(r => new Response(r.body.pipeThrough(new DecompressionStream('gzip'))).json())
+        .catch(() => ({})), // Older datasets can read the endpoint rasters directly.
     ]);
     for (const family of families) {
       Object.assign(catalog.events, family.events);
       for (const [spread, rows] of Object.entries(family.comparison)) Object.assign(metrics[spread], rows);
     }
-    const requested = new URLSearchParams(location.search).get('condition');
+    const params = new URLSearchParams(location.search);
+    const requested = params.get('condition');
     if (requested && Object.hasOwn(catalog.events, requested)) {
       state.condition = requested;
     } else if (!catalog.events[state.condition]) state.condition = 'A';
@@ -1235,9 +1344,10 @@ async function start() {
     state.step = nearestNoiseStep(0.12);
     diversity = makeDiversity($('diversity'), selectWeight, traceParticle);
     renderHero();
-    conditionUI = conditionControls(catalog, metrics, chooseCondition);
+    conditionUI = conditionControls(catalog, metrics, previews, endpointDensity, chooseCondition);
     conditionUI.select(state.condition);
     connect();
+    setAllTrajectories(params.get('trajectories') !== 'off');
     refreshComparison();
     await loadSampling();
   } catch (error) {

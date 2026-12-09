@@ -1,6 +1,6 @@
 const d3 = globalThis.d3;
 const INT = new Intl.NumberFormat('en', {maximumSignificantDigits: 3});
-export const fieldColors = {conditional: '#299765', unconditional: '#CB6255', cfg: '#9865C4'};
+export const fieldColors = {conditional: '#267bb8', unconditional: '#CB6255', cfg: '#13733e'};
 const sequential = '#35624e', orange = '#a46140';
 
 export function number(value) {
@@ -60,12 +60,12 @@ export function gridTicks(plot) {
 }
 
 function worldGrid(view, spacing) {
-  const axis = center => {
-    const first = Math.floor((center - view.bound) / spacing) + 1;
-    const end = Math.ceil((center + view.bound) / spacing);
+  const axis = (center, extent) => {
+    const first = Math.floor((center - extent) / spacing) + 1;
+    const end = Math.ceil((center + extent) / spacing);
     return Array.from({length: end - first}, (_, i) => (first + i) * spacing);
   };
-  return {xs: axis(view.center[0]), ys: axis(view.center[1]), referenceSpacing: spacing};
+  return {xs: axis(view.center[0], view.xBound ?? view.bound), ys: axis(view.center[1], view.bound), referenceSpacing: spacing};
 }
 
 function smoothstep(value) {
@@ -269,7 +269,7 @@ export function drawDensityLayer(plot, levels, meta, selected, hero = false, ext
       d3.geoPath(null, area)(shape);
       ctx.fill(area);
     } else {
-      ctx.fill('evenodd');
+      ctx.fill('nonzero');
     }
     ctx.stroke();
   });
@@ -281,6 +281,19 @@ export function drawTrees(plot, contours, meta, target, hero = false, extraOuter
     const selected = 'AB'[index] === target;
     drawDensityLayer(plot, contours[index], meta, selected, hero, selected ? extraOuter : null);
   }
+}
+
+export function drawNoisyBandOutline(plot, density) {
+  const {ctx} = plot;
+  clip(plot);
+  const scale = densityTransform(ctx, plot, density.meta);
+  ctx.beginPath();
+  d3.geoPath(null, ctx)(density.contours[0][0]);
+  ctx.strokeStyle = '#68776c94';
+  ctx.lineWidth = .75 / scale;
+  ctx.setLineDash([3 / scale, 3 / scale]);
+  ctx.stroke();
+  ctx.restore();
 }
 
 // Test the actual shafts and tip connectors against a buffered copy of the visible outline.

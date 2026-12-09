@@ -8,10 +8,10 @@
   <link rel="icon" href="./vendor/lab.png" type="image/png">
   <title>Classifier-Free Guidance · Diffusion Lab</title>
   <link rel="stylesheet" href="./vendor/katex/katex.min.css">
-  <link rel="stylesheet" href="./style.css?v=23">
+  <link rel="stylesheet" href="./style.css?v=37">
   <script defer src="./vendor/d3.min.js"></script>
   <script defer src="./vendor/katex/katex.min.js"></script>
-  <script type="module" src="./js/app.js?v=23"></script>
+  <script type="module" src="./js/app.js?v=44"></script>
 </head>
 <body>
   <header class="site-header">
@@ -57,67 +57,81 @@
         </div>
 
         <div class="explorer" id="sampling-explorer" aria-busy="true">
-          <div class="toolbar">
-            <div class="strength-control scrub">
-              <div><label for="sampling-strength">Guidance strength <i>w</i></label><output id="sampling-weight" for="sampling-strength">8</output></div>
-              <input id="sampling-strength" data-control="strength" type="range" min="0" max="16" step="0.001" value="8">
-              <div class="range-ends"><span>0</span><span>16</span></div>
+          <div class="condition-picker">
+            <div class="condition-heading">
+              <div><h3 class="panel-title" id="sampling-condition-label">Tree condition</h3><small data-preview-noise></small></div>
+              <div id="target-noise-control" hidden><span id="target-noise-label">Target noise σ<sub>target</sub></span>
+                <div class="segments" id="target-noise" role="group" aria-labelledby="target-noise-label"></div>
+              </div>
             </div>
-            <div class="control-field condition-control"><label for="sampling-condition">Tree condition</label><select id="sampling-condition" data-condition-select></select></div>
-            <div class="control-field" id="target-noise-control" hidden><span id="target-noise-label">Target noise σ<sub>target</sub></span>
-              <div class="segments" id="target-noise" role="group" aria-labelledby="target-noise-label"></div>
+            <div class="condition-options" id="sampling-condition" role="radiogroup" aria-labelledby="sampling-condition-label"></div>
+            <div class="condition-description"><strong id="condition-size"></strong><p id="condition-explanation"></p></div>
+          </div>
+          <div class="score-key">
+            <div class="field-settings">
+              <div>
+                <h3 class="panel-title">Score fields</h3>
+                <div class="score-definitions" role="group" aria-label="Score fields">
+                  <button class="score-definition" type="button" data-overlay="unconditional" aria-pressed="false" aria-controls="guided" aria-labelledby="score-name-unconditional" aria-describedby="score-unconditional">
+                    <span class="score-name" id="score-name-unconditional">Unconditional flow</span>
+                    <span id="score-unconditional" data-tex="s_u=\nabla_x\log p_t(x)\quad(w=0)"></span>
+                  </button>
+                  <button class="score-definition" type="button" data-overlay="conditional" aria-pressed="false" aria-controls="guided" aria-labelledby="score-name-conditional" aria-describedby="score-conditional">
+                    <span class="score-name" id="score-name-conditional">Conditional flow</span>
+                    <span id="score-conditional" data-tex="s_c=\nabla_x\log p_t(x\mid c)\quad(w=1)"></span>
+                  </button>
+                  <button class="score-definition" type="button" data-overlay="cfg" aria-pressed="true" aria-controls="guided" aria-labelledby="score-name-cfg" aria-describedby="score-cfg">
+                    <span class="score-name" id="score-name-cfg">CFG flow</span>
+                    <span id="score-cfg" data-tex="s_{\mathrm{CFG}}=w s_c+(1-w)s_u"></span>
+                  </button>
+                </div>
+                <div class="score-rule">
+                  <span data-tex="\frac{dx}{dt}=-\tfrac12 s(x,t),\quad t\downarrow 0"></span>
+                  <p>A dashed line connects the tips wherever all three arrows are visible. For <i>w</i> &gt; 1, the CFG tip extends past the conditional tip.</p>
+                </div>
+              </div>
+              <div class="coverage-control">
+                <h3 id="field-view-label">Field coverage</h3>
+                <div class="coverage-options" role="group" aria-labelledby="field-view-label">
+                  <button type="button" data-field-view="full" aria-pressed="false" aria-controls="guided"><svg viewBox="0 0 108 52" aria-hidden="true" focusable="false"></svg>Full grid</button>
+                  <button type="button" data-field-view="density" aria-pressed="true" aria-controls="guided"><svg viewBox="0 0 108 52" aria-hidden="true" focusable="false"></svg>Density region</button>
+                </div>
+              </div>
             </div>
-            <div class="control-field">
-              <span id="field-view-label">Field coverage</span>
-              <div class="segments" role="group" aria-labelledby="field-view-label">
-                <button type="button" data-field-view="full" aria-pressed="true" aria-controls="guided">Full grid</button>
-                <button type="button" data-field-view="density" aria-pressed="false" aria-controls="guided">Density region</button>
-                <button type="button" data-field-view="probe" aria-pressed="false" aria-controls="guided">Selected point</button>
+            <div class="transport" role="group" aria-labelledby="weight-playback-label">
+              <div class="transport-buttons">
+                <button type="button" id="play-weight" class="play" aria-pressed="false" aria-controls="guided sampling-strength" disabled><span aria-hidden="true">▶</span> Play w</button>
+                <button type="button" data-weight-bound="min" aria-controls="sampling-strength">w = 0</button>
+                <button type="button" data-weight-bound="max" aria-controls="sampling-strength">w = 16</button>
+              </div>
+              <div class="scrub">
+                <div><label for="sampling-strength" id="weight-playback-label">Guidance strength <i>w</i></label><output id="sampling-weight" for="sampling-strength">8</output></div>
+                <input id="sampling-strength" data-control="strength" type="range" min="0" max="16" step="0.001" value="8" aria-controls="guided">
+                <div class="range-ends"><span>0</span><span>16</span></div>
               </div>
             </div>
           </div>
-          <div class="condition-preview">
-            <svg id="condition-preview" viewBox="0 0 100 84" role="img" aria-label="Selected condition on the full tree"></svg>
-            <div><strong id="condition-size"></strong><p id="condition-explanation"></p></div>
-          </div>
-          <div class="score-key">
-            <div class="score-definitions" role="group" aria-label="Score fields">
-              <button class="score-definition" type="button" data-overlay="unconditional" aria-pressed="false" aria-controls="guided" aria-labelledby="score-name-unconditional" aria-describedby="score-unconditional">
-                <span class="score-name" id="score-name-unconditional">Unconditional flow</span>
-                <span id="score-unconditional" data-tex="s_u=\nabla_x\log p_t(x)\quad(w=0)"></span>
-              </button>
-              <button class="score-definition" type="button" data-overlay="conditional" aria-pressed="false" aria-controls="guided" aria-labelledby="score-name-conditional" aria-describedby="score-conditional">
-                <span class="score-name" id="score-name-conditional">Conditional flow</span>
-                <span id="score-conditional" data-tex="s_c=\nabla_x\log p_t(x\mid c)\quad(w=1)"></span>
-              </button>
-              <button class="score-definition" type="button" data-overlay="cfg" aria-pressed="true" aria-controls="guided" aria-labelledby="score-name-cfg" aria-describedby="score-cfg">
-                <span class="score-name" id="score-name-cfg">CFG flow</span>
-                <span id="score-cfg" data-tex="s_{\mathrm{CFG}}=w s_c+(1-w)s_u"></span>
-              </button>
-            </div>
-            <div class="score-rule">
-              <span data-tex="\frac{dx}{dt}=-\tfrac12 s(x,t),\quad t\downarrow 0"></span>
-              <p>A dashed line connects the tips wherever all three arrows are visible. For <i>w</i> &gt; 1, the CFG tip extends past the conditional tip.</p>
-            </div>
-          </div>
           <p class="load-status" id="sampling-status" role="status">Loading sampling data…</p>
-          <div class="transport">
-            <div class="transport-buttons">
-              <button type="button" id="play" class="play" aria-label="Play sampling animation"><span aria-hidden="true">▶</span> Play</button>
-              <button type="button" id="reset">Reset</button>
-              <button type="button" id="final">Final</button>
+          <div class="sampling-playback">
+            <div class="transport" role="group" aria-labelledby="time-playback-label">
+              <div class="transport-buttons">
+                <button type="button" id="play" class="play" aria-pressed="false" aria-controls="guided sampling-frame"><span aria-hidden="true">▶</span> Play time</button>
+                <button type="button" id="reset">Reset</button>
+                <button type="button" id="final">Final</button>
+              </div>
+              <div class="scrub sampling-time">
+                <div><label for="sampling-frame" id="time-playback-label">Sampling time</label><output id="sampling-noise" for="sampling-frame"></output></div>
+                <input id="sampling-frame" type="range" min="0" max="64" step="0.001" value="32" aria-controls="guided">
+                <div class="range-ends"><span>Gaussian start</span><span>Target · t = 0</span></div>
+              </div>
             </div>
-            <div class="scrub sampling-time">
-              <div><label for="sampling-frame">Sampling time</label><output id="sampling-noise" for="sampling-frame"></output></div>
-              <input id="sampling-frame" type="range" min="0" max="64" step="0.001" value="32" aria-controls="guided">
-              <div class="range-ends"><span>Gaussian start</span><span>Target · t = 0</span></div>
-            </div>
+          </div>
+          <div class="sampling-camera">
             <div class="view-controls">
               <label><input type="checkbox" id="zoom" aria-describedby="auto-zoom-scale"> Auto zoom</label>
               <span class="score-scale" id="auto-zoom-scale"></span>
             </div>
-            <div class="scrub viewport-zoom">
-              <div><label for="sampling-zoom">Zoom</label><output id="sampling-zoom-value" for="sampling-zoom">1×</output></div>
+            <div class="scrub viewport-zoom"><div><label for="sampling-zoom">Zoom</label><output id="sampling-zoom-value" for="sampling-zoom">1×</output></div>
               <input id="sampling-zoom" type="range" min="0.5" max="12" step="0.01" value="1" aria-controls="guided">
             </div>
             <button type="button" id="fit-sampling-view" aria-controls="guided">Fit view</button>
@@ -126,41 +140,52 @@
             <figure class="plot-card sampler-plot">
               <figcaption>
                 <div><strong id="guided-title">CFG flow</strong><small id="guided-subtitle">Extrapolated score · Gaussian start</small><small id="score-tip-key" hidden></small></div>
-                <div class="sampler-figure-key"><span class="score-scale" id="field-view-caption">Full grid · 0.004 plot units per score unit</span><span class="value-tag accent" id="guided-label">w = 8</span></div>
+                <div class="sampler-figure-key"><span class="score-scale" id="field-view-caption">Density region</span><span class="value-tag accent" id="guided-label">w = 8</span></div>
               </figcaption>
               <div class="trajectory-tools" role="group" aria-label="Particle trajectories">
-                <button type="button" id="play-weight" aria-pressed="false" aria-controls="guided" disabled>▶ Play w</button>
-                <button type="button" id="all-trajectories" aria-pressed="false" aria-controls="guided" title="Show every particle’s path at the selected strength up to the current sampling time">All trajectories</button>
-                <label><input type="checkbox" id="trails" checked aria-controls="guided"> Selected particle paths</label>
+                <button type="button" id="all-trajectories" aria-pressed="true" aria-controls="guided" title="Show every particle’s path at the selected strength up to the current sampling time">All trajectories</button>
                 <div class="path-legend" id="path-legend" aria-label="Paths by guidance strength" hidden></div>
-                <p class="path-probability" id="path-probability" hidden></p>
               </div>
-              <div class="sweep-summary"><span id="sweep-readout"></span><span id="clean-geometry-key" hidden><span id="condition-area-label">Selected branch area</span><span>Outside condition</span></span><span id="cohort-key" hidden>Branch at w = 1</span></div>
+              <div class="sweep-summary">
+                <span id="sweep-readout"></span>
+                <span id="band-shading-control" hidden><label for="band-shading">Shading</label>
+                  <select id="band-shading" aria-controls="guided">
+                    <option value="regions">Branch regions at current noise</option>
+                    <option value="density">Conditional density</option>
+                  </select>
+                </span>
+                <span id="clean-geometry-key" hidden><span id="condition-area-label">Selected branch area</span><span id="condition-other-label">Complement density</span><span id="band-noise-key" hidden>95% at current noise</span></span>
+                <span id="cohort-key" hidden>A + B reference subtrees (σ = 0.01)</span>
+              </div>
               <div class="sampling-viewport">
-                <canvas id="guided" tabindex="0" aria-label="Selected score flow trajectories. Use left and right arrows to select a particle." aria-describedby="sampling-plot-guide"></canvas>
+                <canvas id="guided" tabindex="0" aria-label="Sampling trajectories. Press Enter to inspect scores, or use the left and right arrows to inspect another particle." aria-describedby="sampling-plot-guide"></canvas>
+                <aside class="score-detail" id="score-detail" aria-labelledby="detail-heading" hidden>
+                  <div class="detail-heading">
+                    <h3 id="detail-heading">Scores at point</h3>
+                    <button type="button" id="close-score-detail" aria-label="Close score details">×</button>
+                  </div>
+                  <p id="detail-position"></p>
+                  <svg id="detail-vectors" viewBox="0 0 230 148" role="img" aria-labelledby="detail-heading detail-position detail-relation">
+                    <path class="tip-line" fill="none" stroke="#637d92" stroke-width="1.5" stroke-dasharray="3 3"/>
+                    <g class="vectors"></g><g class="tips"></g>
+                    <circle class="origin" r="2.5" fill="#304c3d"/>
+                    <path class="scale-bar" stroke="#68756a" stroke-width="1.5"/>
+                    <text class="scale-label" x="56" y="144" font-size="10" fill="#586359"></text>
+                  </svg>
+                  <div class="detail-legend"><span>Unconditional</span><span>Conditional</span><span>CFG</span></div>
+                  <p id="detail-relation"></p>
+                </aside>
               </div>
             </figure>
-            <aside class="score-detail" id="score-detail" aria-labelledby="detail-heading" hidden>
-              <h3 id="detail-heading">Scores at selected point</h3>
-              <p id="detail-position"></p>
-              <svg id="detail-vectors" viewBox="0 0 230 148" role="img" aria-labelledby="detail-heading detail-position detail-relation">
-                <path class="tip-line" fill="none" stroke="#637d92" stroke-width="1.5" stroke-dasharray="3 3"/>
-                <g class="vectors"></g><g class="tips"></g>
-                <circle class="origin" r="2.5" fill="#304c3d"/>
-                <path class="scale-bar" stroke="#68756a" stroke-width="1.5"/>
-                <text class="scale-label" x="56" y="144" font-size="10" fill="#586359"></text>
-              </svg>
-              <div class="detail-legend"><span>Unconditional</span><span>Conditional</span><span>CFG</span></div>
-              <p id="detail-relation"></p>
-            </aside>
           </div>
           <div class="figure-note" id="sampling-plot-guide">
             <span id="sampling-density-guide">Orange outlines show the density of the selected condition at the current noise level.</span>
-            Scroll over the plot to zoom around the pointer. Drag to pan. Click a particle to compare its paths. Play w holds sampling time fixed and shows all paths. For endpoint changes, choose Final. <span id="field-view-guide">Full grid keeps each arrow tip at the same plot coordinates as you zoom. The grid expands with the view and adds midpoints at 1.5×, 3×, 6× and 12× zoom.</span>
+            Scroll over the plot to zoom around the pointer. Drag to pan. Click to pin all three score vectors at that coordinate. Use the left and right arrow keys to select a particle. Play time holds guidance strength fixed. Play w holds sampling time fixed and shows all paths. For endpoint changes, choose Final. <span id="field-view-guide"></span>
             Particle positions are interpolated between saved times and solved guidance strengths.
             <span id="all-trajectories-note" hidden></span>
             <button type="button" id="score-example" aria-controls="guided">Example point</button>
             <p class="probe-readout"><strong id="particle-heading"></strong> <span id="particle-description"></span></p>
+            <p class="path-probability" id="path-probability" hidden></p>
             <ul class="probe-values" id="probe-values" aria-label="Score magnitudes at the selected point"></ul>
           </div>
         </div>
@@ -183,7 +208,10 @@
               <div class="range-ends"><span>0</span><span>16</span></div>
               <small id="diversity-measurement" class="measurement">Branch counts at w = 8</small>
             </div>
-            <div class="control-field condition-control"><label for="diversity-condition">Tree condition</label><select id="diversity-condition" data-condition-select></select></div>
+          </div>
+          <div class="condition-picker">
+            <div class="condition-heading"><div><h3 class="panel-title" id="diversity-condition-label">Tree condition</h3><small data-preview-noise></small></div></div>
+            <div class="condition-options" id="diversity-condition" role="radiogroup" aria-labelledby="diversity-condition-label"></div>
           </div>
           <p class="load-status" id="diversity-status" role="status">Loading branch statistics…</p>
           <div class="diversity-content" hidden>

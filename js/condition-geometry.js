@@ -1,4 +1,4 @@
-import {clip, drawDensityLayer, drawTrees} from './plots.js?v=23';
+import {drawDensityLayer, drawNoisyBandOutline, drawTrees} from './plots.js?v=29';
 
 // EDM2 places eight component means between 7% and 93% of each segment.
 export function segmentEnds({segment}) {
@@ -50,61 +50,7 @@ export function withSegmentFootprints(geometry, components) {
   });
 }
 
-// A single nonzero-winding path keeps overlapping center bands joined at forks.
-function centerBandPath(segments, limit) {
-  const band = new Path2D();
-  for (const segment of segments) {
-    const [a, b] = segmentEnds(segment);
-    const radius = limit * segment.width;
-    const angle = Math.atan2(b[1] - a[1], b[0] - a[0]) + Math.PI / 2;
-    band.moveTo(a[0] + radius * Math.cos(angle), a[1] + radius * Math.sin(angle));
-    band.arc(...a, radius, angle, angle + Math.PI);
-    band.arc(...b, radius, angle + Math.PI, angle + 2 * Math.PI);
-    band.closePath();
-  }
-  return band;
-}
-
-function bandPaint(event, geometry) {
-  const band = centerBandPath(geometry, event.limit);
-  const layers = [document.createElement('canvas'), document.createElement('canvas')];
-  let lastView, lastDensity;
-  return function paint(plot, density) {
-    const {ctx, width, height, unit, x, y} = plot;
-    const ratio = ctx.getTransform().a;
-    const view = [width, height, ratio, unit, ...plot.center].join(',');
-    if (view !== lastView || density !== lastDensity) {
-      layers.forEach((layer, index) => {
-        if (layer.width !== ctx.canvas.width || layer.height !== ctx.canvas.height) {
-          layer.width = ctx.canvas.width;
-          layer.height = ctx.canvas.height;
-        }
-        const ink = layer.getContext('2d');
-        ink.save();
-        ink.setTransform(ratio, 0, 0, ratio, 0, 0);
-        ink.clearRect(0, 0, width, height);
-        const extraOuter = new Path2D();
-        d3.geoPath(null, extraOuter)(density.contours[1 - index][0]);
-        const selected = index === 0;
-        drawDensityLayer({...plot, ctx: ink}, density.contours[index], density.meta, selected, false, extraOuter);
-        ink.globalCompositeOperation = selected === event.positive ? 'destination-in' : 'destination-out';
-        ink.translate(x(0), y(0));
-        ink.scale(unit, -unit);
-        ink.fill(band);
-        ink.restore();
-      });
-      lastView = view;
-      lastDensity = density;
-    }
-    for (const layer of layers) ctx.drawImage(layer, 0, 0, layer.width / ratio, layer.height / ratio);
-  };
-}
-
-export function conditionPaint(event, geometry) {
-  if (!event.family) return null;
-  if (event.family === 'band') return bandPaint(event, geometry);
-
-  const segments = selectedSegments(event, geometry);
+function segmentFootprints(segments) {
   const cleanArea = new Path2D();
   for (const segment of segments) {
     for (const [first, ...rest] of segment.footprint) {
@@ -113,24 +59,97 @@ export function conditionPaint(event, geometry) {
       cleanArea.closePath();
     }
   }
-  const tip = event.family === 'path' ? segmentEnds(segments.at(-1))[1] : null;
+  return cleanArea;
+}
+
+function onDensityGrid(cleanArea, {side, bound}) {
+  const scale = side / (2 * bound);
+  const path = new Path2D();
+  path.addPath(cleanArea, new DOMMatrix([scale, 0, 0, scale, side / 2, side / 2]));
+  return path;
+}
+
+// The thickness conditions show the full clean widths of their selected segments.
+export function cleanSegmentFootprint(event, geometry) {
+  if (event.family !== 'thickness') return null;
+  const cleanArea = segmentFootprints(selectedSegments(event, geometry));
   let lastMeta, extraOuter;
-  return function paint(plot, {meta, contours}) {
+  return meta => {
     if (meta.side !== lastMeta?.side || meta.bound !== lastMeta?.bound) {
-      const cellsPerUnit = meta.side / (2 * meta.bound);
-      extraOuter = new Path2D();
-      extraOuter.addPath(cleanArea, new DOMMatrix([cellsPerUnit, 0, 0, cellsPerUnit, meta.side / 2, meta.side / 2]));
+      extraOuter = onDensityGrid(cleanArea, meta);
       lastMeta = meta;
     }
-    drawTrees(plot, contours, meta, 'A', false, extraOuter);
-    if (tip) {
-      const {ctx, x, y} = plot;
-      clip(plot);
-      ctx.fillStyle = '#a65936';
-      ctx.beginPath();
-      ctx.arc(x(tip[0]), y(tip[1]), 2.8, 0, 2 * Math.PI);
-      ctx.fill();
-      ctx.restore();
+    return extraOuter;
+  };
+}
+
+// Isotropic noise adds its variance to each segment's transverse variance.
+// Join the current center bands before coloring so a fork has a single interior.
+function noisyCenterBands(segments, limit, sigma) {
+  const centers = new Path2D();
+  for (const {a, b, width, angle} of segments) {
+    const radius = limit * Math.hypot(width, sigma);
+    centers.moveTo(a[0] + radius * Math.cos(angle), a[1] + radius * Math.sin(angle));
+    centers.arc(...a, radius, angle, angle + Math.PI);
+    centers.arc(...b, radius, angle + Math.PI, angle + 2 * Math.PI);
+    centers.closePath();
+  }
+  return centers;
+}
+
+export function makeBandMap(geometry, limit) {
+  const segments = geometry.map(segment => {
+    const [a, b] = segmentEnds(segment);
+    return {a, b, width: segment.width, angle: Math.atan2(b[1] - a[1], b[0] - a[0]) + Math.PI / 2};
+  });
+  const layer = document.createElement('canvas');
+  const ink = layer.getContext('2d');
+  let lastView, lastDensity, centers;
+  return (plot, density, centerSelected) => {
+    const {ctx, width, height, unit, x, y} = plot;
+    const ratio = ctx.getTransform().a;
+    const view = [width, height, ratio, unit, ...plot.center, centerSelected].join(',');
+    if (density !== lastDensity || view !== lastView) {
+      const {meta, contours} = density;
+      if (density.sigma !== lastDensity?.sigma) centers = noisyCenterBands(segments, limit, density.sigma);
+      // The selected event is always channel zero. Use the union of both outer
+      // contours as the lightest fill so the two views partition the same area.
+      const outer = new Path2D();
+      const path = d3.geoPath(null, outer);
+      for (const levels of contours) path(levels[0]);
+      if (layer.width !== ctx.canvas.width) layer.width = ctx.canvas.width;
+      if (layer.height !== ctx.canvas.height) layer.height = ctx.canvas.height;
+      ink.setTransform(ratio, 0, 0, ratio, 0, 0);
+      ink.clearRect(0, 0, width, height);
+      const layerPlot = {...plot, ctx: ink};
+      const [centerLevels, edgeLevels] = centerSelected ? contours : [contours[1], contours[0]];
+      drawDensityLayer(layerPlot, edgeLevels, meta, !centerSelected, false, outer);
+      ink.save();
+      ink.translate(x(0), y(0));
+      ink.scale(unit, -unit);
+      ink.clip(centers, 'nonzero');
+      ink.setTransform(ratio, 0, 0, ratio, 0, 0);
+      ink.clearRect(0, 0, width, height);
+      drawDensityLayer(layerPlot, centerLevels, meta, centerSelected, false, outer);
+      ink.restore();
+      lastDensity = density;
+      lastView = view;
+    }
+    ctx.drawImage(layer, 0, 0, width, height);
+  };
+}
+
+// Both the Sampling canvas and its condition thumbnails use these density layers.
+export function conditionDensityPainter(event, geometry) {
+  const footprint = cleanSegmentFootprint(event, geometry);
+  let bandMap;
+  return (plot, density, regions) => {
+    if (event.family === 'band' && regions) {
+      bandMap ??= makeBandMap(geometry, event.limit);
+      bandMap(plot, density, event.positive);
+      drawNoisyBandOutline(plot, density);
+    } else {
+      drawTrees(plot, density.contours, density.meta, 'A', false, footprint?.(density.meta));
     }
   };
 }

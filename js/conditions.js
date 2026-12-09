@@ -1,4 +1,4 @@
-import {segmentEnds as ends, selectedSegments} from './condition-geometry.js?v=23';
+import {conditionDensityPainter} from './condition-geometry.js?v=29';
 
 // Report all shares against the common particle count, including endpoints outside the event.
 export function selectedShare(profile, particles, targetGroups) {
@@ -15,32 +15,89 @@ export function conditionMeasure(event, profile, particles, targetGroups) {
   return '';
 }
 
-export function conditionControls(catalog, measurements, choose) {
+function conditionDescription(id, event, geometry) {
+  const count = event.tree ? geometry.filter(segment => segment.tree === event.tree).length : geometry.length;
+  let size = event.branches + ' of ' + count + ' branch segments';
+  let explanation;
+  if (event.family === 'band') {
+    size = 'Across every branch of A + B';
+    explanation = `This condition selects clean points ${event.positive ? 'within' : 'beyond'} ${event.limit.toFixed(3)} standard deviations of their generating branch’s centerline, measured perpendicular to it.`;
+  } else if (event.family === 'subtree') {
+    explanation = `The shared root stem and every descendant on the ${event.fork === 'L' ? 'left' : 'right'} side of Tree A’s first fork form one connected subtree with ${event.tips.length} terminal tips.`;
+  } else if (event.family === 'path') {
+    explanation = `The connected route runs from the root to Tree A’s most distant terminal tip (${event.tip}). Each letter is a left or right turn.`;
+  } else if (event.family === 'thickness') {
+    explanation = `A segment belongs here when its clean transverse standard deviation is ${id === 'thick-root' ? 'at least' : 'below'} ${event.widthCutoff.toFixed(3)} plot units. The whole cross-section of every selected segment is included.`;
+  } else {
+    explanation = id === 'all' ? 'Every point satisfies this condition. All strengths follow the same flow.'
+      : 'All branches of Tree A belong to this condition. Tree A carries half of the original mixture mass.';
+  }
+  const prior = (100 * event.prior).toLocaleString('en-US', {maximumFractionDigits: 2});
+  return {size: size + ' · ' + prior + '% of mixture mass', explanation};
+}
+
+function endpointThumbnail(event, geometry, preview, endpointDensity) {
+  const paint = conditionDensityPainter(event, geometry);
+  const images = new Map();
+  return (spread, regions) => {
+    const key = spread + ':' + (event.family === 'band' && regions);
+    if (!images.has(key)) {
+      const frame = preview?.frames[spread];
+      const stored = Boolean(frame?.contours);
+      const source = stored ? Promise.resolve(frame) : endpointDensity(event, spread);
+      const image = source.then(({meta, contours}) => {
+        const canvas = document.createElement('canvas');
+        // Paint in card-sized coordinates so the plot's contour strokes remain legible.
+        const width = 108, height = 90, pixelRatio = 2;
+        canvas.width = width * pixelRatio;
+        canvas.height = height * pixelRatio;
+        const ctx = canvas.getContext('2d');
+        ctx.scale(pixelRatio, pixelRatio);
+        const [xmin, ymin, xmax, ymax] = stored ? preview.bounds : [-2, -2, 2, 2];
+        const unit = Math.min((width - 4) / (xmax - xmin), (height - 4) / (ymax - ymin));
+        const center = [(xmin + xmax) / 2, (ymin + ymax) / 2];
+        const x = v => width / 2 + (v - center[0]) * unit;
+        const y = v => height / 2 - (v - center[1]) * unit;
+        paint({ctx, width, height, left: 0, top: 0, right: width,
+          bottom: height, unit, center, x, y}, {meta, contours, sigma: spread}, regions);
+        return canvas.toDataURL();
+      }).catch(error => {
+        images.delete(key);
+        throw error;
+      });
+      images.set(key, image);
+    }
+    return images.get(key);
+  };
+}
+
+export function conditionControls(catalog, measurements, previews, endpointDensity, choose) {
   const {events, geometry, groupCount} = catalog;
   document.querySelector('#comparison-groups').textContent = groupCount;
-  const selectors = [...document.querySelectorAll('[data-condition-select]')];
-  const preview = document.querySelector('#condition-preview');
-  const svg = d3.select(preview);
-  const x = d3.scaleLinear(), y = d3.scaleLinear();
-  const line = d3.line().x(p => x(p[0])).y(p => y(p[1]));
-  const tree = svg.append('g'), active = svg.append('g'), marks = svg.append('g');
-  const familyNames = {tree: 'Tree coverage', topology: 'Branches of Tree A',
-    thickness: 'Segment thickness', band: 'Position across a branch'};
-  for (const select of selectors) {
-    const groups = new Map();
-    for (const [id, event] of Object.entries(events)) {
-      const family = ['subtree', 'path'].includes(event.family) ? 'topology' : event.family ?? 'tree';
-      if (!groups.has(family)) {
-        const group = document.createElement('optgroup');
-        group.label = familyNames[family];
-        select.append(group);
-        groups.set(family, group);
-      }
-      groups.get(family).append(new Option(event.title, id));
-    }
-    select.addEventListener('change', () => choose(select.value));
+  const entries = Object.entries(events);
+  const thumbnails = new Map(entries.map(([id, event]) =>
+    [id, endpointThumbnail(event, geometry, previews[id], endpointDensity)]));
+  const shortNames = {all: 'Both trees', 'thick-root': 'Thick roots', core: 'Centerlines'};
+  for (const group of document.querySelectorAll('.condition-options')) {
+    const cards = d3.select(group).selectAll('label').data(entries).join('label')
+      .attr('class', 'condition-card').attr('title', ([, event]) => event.title);
+    cards.append('input').attr('type', 'radio').attr('name', group.id).attr('value', ([id]) => id)
+      .on('change', (_, [id]) => choose(id));
+    cards.append('img').attr('alt', '').attr('data-preview', ([id]) => id);
+    const strip = cards.filter(([, event]) => event.family === 'band')
+      .append('svg').attr('class', 'condition-cross-section').attr('viewBox', '0 0 36 20')
+      .attr('aria-hidden', 'true').attr('focusable', 'false');
+    const selected = '#c47c50', complement = '#d3dbd1';
+    strip.append('rect').attr('width', 36).attr('height', 20)
+      .attr('fill', ([, event]) => event.positive ? complement : selected);
+    strip.append('rect').attr('y', 6.5).attr('width', 36).attr('height', 7)
+      .attr('fill', ([, event]) => event.positive ? selected : complement);
+    strip.append('path').attr('d', 'M0 10H36').attr('stroke', '#526155')
+      .attr('stroke-width', 1).attr('stroke-dasharray', '2 2');
+    cards.append('span').text(([id, event]) => shortNames[id] ?? event.title.split(' · ').at(-1));
   }
-  const rows = d3.select('#condition-rows').selectAll('tr').data(Object.entries(events)).join('tr');
+  const radios = document.querySelectorAll('.condition-card input');
+  const rows = d3.select('#condition-rows').selectAll('tr').data(entries).join('tr');
   rows.append('th').attr('scope', 'row').append('button').attr('type', 'button')
     .text(([, event]) => event.title).on('click', (_, [id]) => choose(id));
   const groups = rows.append('td');
@@ -55,58 +112,11 @@ export function conditionControls(catalog, measurements, choose) {
   let lastEvent, lastWeight, lastSpread;
 
   function select(id) {
-    selectors.forEach(control => { control.value = id; });
     if (id === lastEvent) return;
     lastEvent = id;
-    const event = events[id];
-    const selected = selectedSegments(event, geometry);
-    const band = event.family === 'band';
-    const context = event.tree ? geometry.filter(segment => segment.tree === event.tree) : geometry;
-    const points = context.flatMap(ends);
-    const [x0,x1] = d3.extent(points, p => p[0]), [y0,y1] = d3.extent(points, p => p[1]);
-    const scale = Math.min(88 / (x1-x0), 74 / (y1-y0));
-    x.domain([x0,x1]).range([50-(x1-x0)*scale/2, 50+(x1-x0)*scale/2]);
-    y.domain([y0,y1]).range([42+(y1-y0)*scale/2, 42-(y1-y0)*scale/2]);
-    const area = event.family && !band;
-    const outline = d => area ? d.footprint.map(ring => line(ring) + 'Z').join('') : line(ends(d));
-    tree.attr('display', band ? 'none' : null).selectAll('path').data(context).join('path')
-      .classed('segment-area', area).attr('d', outline);
-    active.attr('display', band ? 'none' : null);
-    marks.selectAll('*').remove();
-    active.selectAll('path').data(band ? [] : selected).join('path').attr('class', 'in-condition')
-      .classed('segment-area', area).attr('d', outline);
-    let size = event.branches + ' of ' + context.length + ' branch segments';
-    let explanation;
-    if (band) {
-      // A magnified longitudinal strip through one branch, in its own width units.
-      const strip = marks.append('g').attr('transform','rotate(-18 50 42)');
-      strip.append('rect').attr('x', 6).attr('y', 18).attr('width', 88).attr('height', 48)
-        .attr('rx', 5).attr('fill', event.positive ? '#dce1d6' : '#dfb092');
-      strip.append('rect').attr('x', 6).attr('y', 34).attr('width', 88).attr('height', 16)
-        .attr('fill', event.positive ? '#dfb092' : '#dce1d6');
-      strip.append('line').attr('x1', 6).attr('x2', 94).attr('y1', 42).attr('y2', 42)
-        .attr('stroke', '#283d32').attr('stroke-dasharray', '3 3');
-      size = 'Across every branch of A + B';
-      explanation = `Orange marks clean points ${event.positive ? 'within' : 'beyond'} ${event.limit.toFixed(3)} standard deviations of their generating branch’s centerline, measured perpendicular to it.`;
-    } else {
-      if (event.family === 'subtree') {
-        explanation = `The shared root stem and every descendant on the ${event.fork === 'L' ? 'left' : 'right'} side of Tree A’s first fork form one connected subtree with ${event.tips.length} terminal tips.`;
-      } else if (event.family === 'path') {
-        const tips = [ends(selected[0])[0], ends(selected.at(-1))[1]];
-        marks.selectAll('circle').data(tips).join('circle').attr('class','selected-tip')
-          .attr('r',2.7).attr('cx', p => x(p[0])).attr('cy', p => y(p[1]))
-          .style('fill', (_, i) => i ? '#fff' : '#ad582f');
-        explanation = `Follow the connected route from the filled root to Tree A’s most distant terminal tip (${event.tip}). Each letter is a left or right turn.`;
-      } else if (event.family === 'thickness') {
-        explanation = `A segment belongs here when its clean transverse standard deviation is ${id === 'thick-root' ? 'at least' : 'below'} ${event.widthCutoff.toFixed(3)} plot units. The whole cross-section of every selected segment is included.`;
-      } else {
-        explanation = id === 'all' ? 'Every point satisfies this condition. All strengths follow the same flow.'
-          : 'All branches of Tree A belong to this condition. Tree A carries half of the original mixture mass.';
-      }
-    }
-    svg.classed('single-branch', event.branches === 1).attr('aria-label', event.title + (band ? ' · cross-section of a branch from either tree' : ' highlighted on its tree'));
-    const prior = (100 * event.prior).toLocaleString('en-US', {maximumFractionDigits: 2});
-    document.querySelector('#condition-size').textContent = size + ' · ' + prior + '% of mixture mass';
+    for (const radio of radios) radio.checked = radio.value === id;
+    const {size, explanation} = conditionDescription(id, events[id], geometry);
+    document.querySelector('#condition-size').textContent = size;
     document.querySelector('#condition-explanation').textContent = explanation;
     rows.select('button').attr('aria-pressed', ([key]) => String(id === key));
   }
@@ -132,5 +142,23 @@ export function conditionControls(catalog, measurements, choose) {
       cells[1].textContent = radius(baseline.radius) + ' → ' + radius(now.radius);
     });
   }
-  return {select, compare};
+  let previewSpread, previewRegions, revision = 0;
+  function setNoise(spread, regions) {
+    if (spread === previewSpread && regions === previewRegions) return;
+    previewSpread = spread;
+    previewRegions = regions;
+    const current = ++revision;
+    for (const [id, thumbnail] of thumbnails) {
+      const cards = document.querySelectorAll(`.condition-card img[data-preview="${id}"]`);
+      thumbnail(spread, regions).then(src => {
+        if (current === revision) for (const card of cards) card.src = src;
+      }).catch(() => {
+        if (current === revision) for (const card of cards) card.removeAttribute('src');
+      });
+    }
+    for (const label of document.querySelectorAll('[data-preview-noise]')) {
+      label.textContent = 'Endpoint density · t = 0 · σ = ' + spread;
+    }
+  }
+  return {select, compare, setNoise};
 }
